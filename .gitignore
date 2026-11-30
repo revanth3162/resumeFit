@@ -2,4 +2,5 @@
 .venv/
 data/bullet_bank.json
 data/sample_jd.txt
+data/cache/
 __pycache__/

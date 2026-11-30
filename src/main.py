@@ -18,4 +18,8 @@ for m in result.matches:
     print(f"[{m.coverage:7}] ({m.importance}) {m.requirement} -> {m.evidence_bullet_ids}")
     print(f"           {m.reasoning}")
 
-print("\nGaps:", result.gaps)
+print("\nMissing:", result.missing)
+
+print("Weak (could be reworded):", result.weak)
+
+print("\nFundamentals to prepare for interviews:", jd.fundamentals)

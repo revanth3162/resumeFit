@@ -49,6 +49,8 @@ def generate_structured(
     system: str,
     schema: type[T],
     retries: int = 1,
+    seed: int = 0,
+    temperature: float = 0.0,
 ) -> T:
     if retries < 0:
         raise ValueError("retries must be zero or greater")
@@ -57,7 +59,8 @@ def generate_structured(
         system_instruction=system,
         response_mime_type="application/json",
         response_schema=schema,
-        temperature=0,
+        temperature=temperature,
+        seed=seed,
     )
 
     for attempt in range(retries + 1):

@@ -9,6 +9,7 @@ class JobDescription(BaseModel):
     title: str
     required_skills: list[str] = Field(default_factory=list)
     preferred_skills: list[str] = Field(default_factory=list)
+    fundamentals: list[str] = Field(default_factory=list)
     min_years_experience: Optional[int] = None
     responsibilities: list[str] = Field(default_factory=list)
 
@@ -35,6 +36,7 @@ class Bullet(BaseModel):
 
 
 class BulletBank(BaseModel):
+    skills_inventory: list[str] = Field(default_factory=list)
     bullets: list[Bullet]
 
     @model_validator(mode="after")
