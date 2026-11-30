@@ -1,1 +1,45 @@
 """Pydantic schemas for resume matching."""
+
+from typing import Optional
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class JobDescription(BaseModel):
+    title: str
+    required_skills: list[str] = Field(default_factory=list)
+    preferred_skills: list[str] = Field(default_factory=list)
+    min_years_experience: Optional[int] = None
+    responsibilities: list[str] = Field(default_factory=list)
+
+
+class Bullet(BaseModel):
+    id: str
+    company: str
+    role: str
+    project: str | None = None
+    text: str = Field(min_length=10)
+    skills: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+
+    @field_validator("skills")
+    @classmethod
+    def clean_skills(cls, value: list[str]) -> list[str]:
+        seen, cleaned = set(), []
+        for skill in value:
+            skill = skill.strip()
+            if skill and skill.lower() not in seen:
+                seen.add(skill.lower())
+                cleaned.append(skill)
+        return cleaned
+
+
+class BulletBank(BaseModel):
+    bullets: list[Bullet]
+
+    @model_validator(mode="after")
+    def ids_must_be_unique(self) -> "BulletBank":
+        ids = [bullet.id for bullet in self.bullets]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate bullet ids found")
+        return self
