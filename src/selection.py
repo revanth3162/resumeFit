@@ -1,4 +1,6 @@
-"""Select experience bullets that maximize resume coverage."""
+"""Select bullets within resume section line budgets."""
+
+import math
 
 from pydantic import BaseModel, Field
 
@@ -7,15 +9,23 @@ from .scoring import COVERAGE_VALUE, IMPORTANCE_WEIGHT, MatchResult, Requirement
 
 
 class Layout(BaseModel):
-    slots: dict[str, int] = Field(default_factory=lambda: {"experience": 6})
-    max_chars: int = 240
+    budgets: dict[str, int] = Field(default_factory=lambda: {"experience": 15})
+    max_bullets: dict[str, int] = Field(default_factory=dict)
+    chars_per_line: int = 100
+    max_lines_per_bullet: int = 3
     must_keep: list[str] = Field(default_factory=list)
+
+
+def bullet_lines(text: str, chars_per_line: int) -> int:
+    usable = max(1, int(chars_per_line * 0.95))
+    return max(1, math.ceil(len(text) / usable))
 
 
 class SelectedBullet(BaseModel):
     id: str
     section: str
     text: str
+    lines: int
     covers: list[str]
     gain: float
 
@@ -23,6 +33,7 @@ class SelectedBullet(BaseModel):
 class Selection(BaseModel):
     chosen: list[SelectedBullet]
     fixed_ids: list[str]
+    lines_used: dict[str, int]
     full_bank_score: float
     projected_score: float
     uncovered: list[str]
@@ -41,21 +52,27 @@ def select_bullets(
 ) -> Selection:
     layout = layout or Layout()
     live = [bullet for bullet in bank.bullets if bullet.selectable]
+
+    def line_count(bullet: Bullet) -> int:
+        return bullet_lines(bullet.text, layout.chars_per_line)
+
     fixed_ids = {
-        bullet.id for bullet in live if bullet.section not in layout.slots
+        bullet.id for bullet in live if bullet.section not in layout.budgets
     }
     skipped = [
         bullet.id
         for bullet in live
-        if bullet.section in layout.slots and len(bullet.text) > layout.max_chars
+        if bullet.section in layout.budgets
+        and line_count(bullet) > layout.max_lines_per_bullet
     ]
     pools = {
         section: [
             bullet
             for bullet in live
-            if bullet.section == section and len(bullet.text) <= layout.max_chars
+            if bullet.section == section
+            and line_count(bullet) <= layout.max_lines_per_bullet
         ]
-        for section in layout.slots
+        for section in layout.budgets
     }
 
     def covers(bullet: Bullet) -> list[RequirementMatch]:
@@ -87,6 +104,7 @@ def select_bullets(
                 id=bullet.id,
                 section=bullet.section,
                 text=bullet.text,
+                lines=line_count(bullet),
                 covers=[match.requirement for match in bullet_matches],
                 gain=round(gain(bullet), 2),
             )
@@ -94,25 +112,41 @@ def select_bullets(
         covered.update(match.requirement for match in bullet_matches)
         pool.remove(bullet)
 
-    for section, slot_count in layout.slots.items():
+    lines_used: dict[str, int] = {}
+    for section, budget in layout.budgets.items():
         pool = pools[section]
-        picked = 0
+        cap = layout.max_bullets.get(section, len(pool))
+        used = count = 0
         for bullet_id in layout.must_keep:
             bullet = next((item for item in pool if item.id == bullet_id), None)
-            if bullet is not None and picked < slot_count:
+            if (
+                bullet is not None
+                and count < cap
+                and used + line_count(bullet) <= budget
+            ):
                 take(bullet, pool)
-                picked += 1
-        while pool and picked < slot_count:
+                used += line_count(bullet)
+                count += 1
+        while pool and count < cap:
+            fits = [
+                bullet
+                for bullet in pool
+                if used + line_count(bullet) <= budget
+            ]
+            if not fits:
+                break
             best = max(
-                pool,
+                fits,
                 key=lambda bullet: (
                     gain(bullet),
                     bool(bullet.metrics),
-                    -len(bullet.text),
+                    -line_count(bullet),
                 ),
             )
             take(best, pool)
-            picked += 1
+            used += line_count(best)
+            count += 1
+        lines_used[section] = used
 
     chosen_ids = {bullet.id for bullet in chosen} | fixed_ids
 
@@ -128,6 +162,7 @@ def select_bullets(
     return Selection(
         chosen=chosen,
         fixed_ids=sorted(fixed_ids),
+        lines_used=lines_used,
         full_bank_score=result.score,
         projected_score=round(100 * got / total, 1) if total else 0.0,
         uncovered=[

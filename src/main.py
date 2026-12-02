@@ -4,7 +4,7 @@ from src.extract import extract_jd
 from src.bank import load_bank
 from src.models import BulletBank
 from src.scoring import match
-from src.selection import Layout, select_bullets
+from src.selection import select_bullets, Layout
 
 
 def run_jd(jd_path: Path, bank: BulletBank) -> None:
@@ -28,22 +28,25 @@ def run_jd(jd_path: Path, bank: BulletBank) -> None:
     print("Weak (could be reworded):", result.weak)
     print("\nFundamentals to prepare for interviews:", jd.fundamentals)
 
-    selection = select_bullets(result, bank, Layout(slots={"experience": 6}))
+    layout = Layout(budgets={"experience": 15}, chars_per_line=100)
+    sel = select_bullets(result, bank, layout)
     print(
-        f"\nFull bank score: {selection.full_bank_score} -> "
-        f"resume score: {selection.projected_score}"
+        f"\nFull bank score: {sel.full_bank_score} -> "
+        f"resume score: {sel.projected_score}"
     )
-    for index, bullet in enumerate(selection.chosen, 1):
+    print("Lines used:", sel.lines_used, "of", layout.budgets)
+    for index, bullet in enumerate(sel.chosen, 1):
         print(
-            f"{index}. [{bullet.id}] ({bullet.section}, +{bullet.gain}) "
+            f"{index}. [{bullet.id}] ({bullet.section}, {bullet.lines} lines, "
+            f"+{bullet.gain}) "
             f"covers: {bullet.covers}"
         )
         print(f" {bullet.text}")
-    print("Always shown (fixed sections):", selection.fixed_ids)
-    print("Not shown on resume:", selection.uncovered)
-    print("Only partially shown:", selection.weak)
-    if selection.skipped_long:
-        print("Skipped (too long):", selection.skipped_long)
+    print("Always shown (fixed sections):", sel.fixed_ids)
+    print("Not shown on resume:", sel.uncovered)
+    print("Only partially shown:", sel.weak)
+    if sel.skipped_long:
+        print("Skipped (too long):", sel.skipped_long)
 
 
 def main() -> None:
