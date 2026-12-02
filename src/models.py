@@ -1,6 +1,6 @@
 """Pydantic schemas for resume matching."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -16,6 +16,8 @@ class JobDescription(BaseModel):
 
 class Bullet(BaseModel):
     id: str
+    section: Literal["experience", "project", "publication", "other"] = "experience"
+    selectable: bool = True
     company: str
     role: str
     project: str | None = None

@@ -11,7 +11,8 @@ The project is intentionally lightweight and currently exposes its workflow thro
 3. Extracts required skills, preferred skills, fundamentals, responsibilities, and experience requirements with Gemini.
 4. Matches each extracted requirement against the candidate bullets in three independent scoring runs.
 5. Uses a median-style merge to reduce variation between runs.
-6. Prints an overall score, separate required/preferred scores, evidence citations, missing requirements, weak matches, and interview fundamentals.
+6. Selects experience bullets within the configured layout, keeps non-slot sections fixed, and estimates resume coverage.
+7. Prints overall and projected scores, evidence citations, missing requirements, weak matches, and interview fundamentals.
 
 ## Scoring
 
@@ -39,6 +40,7 @@ Each requirement in the output includes:
 │   ├── llm.py        # Gemini API and structured-output helpers
 │   ├── models.py     # Pydantic data models
 │   ├── scoring.py    # Evidence matching and score calculation
+│   ├── selection.py  # Selects bullets for resume space and estimates coverage
 │   └── config.py     # Environment configuration
 ├── data/
 │   ├── bullet_bank.json
