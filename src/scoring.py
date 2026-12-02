@@ -1,5 +1,6 @@
 """Evidence-based matching between job requirements and experience bullets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -43,7 +44,7 @@ SYSTEM = (
     "strong = clear direct evidence; partial = related or indirect evidence; "
     "none = no evidence. "
     "Cite the ids of the bullets that support your judgment. "
-    "Keep reasoning to one short sentence."
+    "Keep reasoning under 15 words."
 )
 
 
@@ -138,15 +139,26 @@ def _merge(analyses: list[MatchAnalysis], jd: JobDescription) -> MatchAnalysis:
 
 def match(jd: JobDescription, bank: BulletBank, runs: int = 3) -> MatchResult:
     prompt = _build_prompt(jd, bank)
-    analyses = []
-    for i in range(runs):
-        analysis = generate_structured(
-            prompt,
-            SYSTEM,
-            MatchAnalysis,
-            seed=i + 1,
-            temperature=0.3,
-        )
-        _enforce_evidence(analysis, bank)
-        analyses.append(analysis)
+
+    def _one(i: int) -> MatchAnalysis | None:
+        try:
+            analysis = generate_structured(
+                prompt,
+                SYSTEM,
+                MatchAnalysis,
+                seed=i + 1,
+                temperature=0.3,
+            )
+            _enforce_evidence(analysis, bank)
+            return analysis
+        except Exception as e:
+            print(f"vote {i + 1} failed: {type(e).__name__}")
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        analyses = [a for a in pool.map(_one, range(runs)) if a is not None]
+
+    if not analyses:
+        raise RuntimeError("All judging calls failed, try again in a minute.")
+
     return compute_score(_merge(analyses, jd))

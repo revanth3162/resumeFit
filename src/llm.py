@@ -3,6 +3,7 @@
 import time
 from typing import TypeVar
 
+import httpx
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
@@ -12,12 +13,15 @@ from .config import settings
 
 T = TypeVar("T", bound=BaseModel)
 
-client = genai.Client(api_key=settings.gemini_api_key)
+client = genai.Client(
+    api_key=settings.gemini_api_key,
+    http_options=types.HttpOptions(timeout=120_000),
+)
 
 
 def _call(prompt: str, config: types.GenerateContentConfig) -> str:
     models = tuple(dict.fromkeys((settings.llm_model, settings.fallback_model)))
-    last_error: errors.ServerError | None = None
+    last_error: Exception | None = None
 
     for model_index, model in enumerate(models):
         for attempt in range(3):
@@ -30,10 +34,17 @@ def _call(prompt: str, config: types.GenerateContentConfig) -> str:
                 if resp.text is None:
                     raise RuntimeError("Gemini response did not contain text.")
                 return resp.text
-            except errors.ServerError as error:
+            except (errors.ServerError, httpx.TimeoutException) as error:
                 last_error = error
                 wait = 2**attempt
                 print(f"{model} busy, retrying in {wait}s...")
+                time.sleep(wait)
+            except errors.ClientError as e:
+                if getattr(e, "code", None) != 429:
+                    raise
+                last_error = e
+                wait = 5 * (attempt + 1)
+                print(f"{model} rate limited, retrying in {wait}s...")
                 time.sleep(wait)
 
         if model_index + 1 < len(models):
