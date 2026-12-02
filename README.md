@@ -7,7 +7,7 @@ The project is intentionally lightweight and currently exposes its workflow thro
 ## What It Does
 
 1. Loads a candidate bullet bank from `data/bullet_bank.json`.
-2. Reads a job description from `data/sample_jd.txt`.
+2. Reads every `.txt` job description in `data/jds/`.
 3. Extracts required skills, preferred skills, fundamentals, responsibilities, and experience requirements with Gemini.
 4. Matches each extracted requirement against the candidate bullets in three independent scoring runs.
 5. Uses a median-style merge to reduce variation between runs.
@@ -44,7 +44,7 @@ Each requirement in the output includes:
 │   └── config.py     # Environment configuration
 ├── data/
 │   ├── bullet_bank.json
-│   ├── sample_jd.txt
+│   ├── jds/          # Local job descriptions, one UTF-8 text file per JD
 │   └── cache/       # Cached extracted job descriptions
 ├── .env               # Local API configuration
 └── .gitignore
@@ -87,7 +87,7 @@ Do not commit `.env`. It is already excluded by `.gitignore`.
 
 ## Usage
 
-Place the job description you want to analyze in `data/sample_jd.txt`, then run:
+Place one or more UTF-8 job description text files in `data/jds/`, then run:
 
 ```bash
 python -m src.main
@@ -129,9 +129,9 @@ Each bullet should include:
 
 Bullet IDs must be unique. Only bullets and the `skills_inventory` entry are accepted as evidence citations.
 
-### `data/sample_jd.txt`
+### `data/jds/`
 
-Contains the source job description. Replacing this file changes the extraction input. Extracted results are cached by job-description text hash in `data/cache/`.
+Contains the source job descriptions, one `.txt` file per job. The runner analyzes each file and labels its output by filename. This directory is excluded from Git. Extracted results are cached by job-description text hash in `data/cache/`.
 
 Delete a cache JSON file when you want to force re-extraction of that exact JD.
 
