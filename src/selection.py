@@ -5,10 +5,16 @@ import math
 from pydantic import BaseModel, Field
 
 from .models import Bullet, BulletBank
-from .scoring import COVERAGE_VALUE, IMPORTANCE_WEIGHT, MatchResult, RequirementMatch
+from .scoring import (
+    COVERAGE_VALUE,
+    IMPORTANCE_WEIGHT,
+    MatchResult,
+    RequirementMatch,
+)
 
 
 class Layout(BaseModel):
+    # Sections listed here compete for space; other sections are shown as is.
     budgets: dict[str, int] = Field(default_factory=lambda: {"experience": 15})
     max_bullets: dict[str, int] = Field(default_factory=dict)
     chars_per_line: int = 100
@@ -155,10 +161,10 @@ def select_bullets(
             chosen_ids.intersection(match.evidence_bullet_ids)
         )
 
-    total = sum(IMPORTANCE_WEIGHT[match.importance] for match in result.matches)
-    got = sum(
-        _value(match) for match in result.matches if on_resume(match)
+    total = sum(
+        IMPORTANCE_WEIGHT[match.importance] for match in result.matches
     )
+    got = sum(_value(match) for match in result.matches if on_resume(match))
     return Selection(
         chosen=chosen,
         fixed_ids=sorted(fixed_ids),

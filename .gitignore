@@ -1,6 +1,7 @@
 .env
 .venv/
 data/bullet_bank.json
+data/bullet_bank.draft.json
 data/jds/
 data/cache/
 __pycache__/

@@ -79,9 +79,15 @@ GEMINI_API_KEY=your-api-key
 # Optional overrides
 LLM_MODEL=gemini-3.5-flash
 FALLBACK_MODEL=gemini-3.5-flash-lite
+CHARS_PER_LINE=100
+EXPERIENCE_LINE_BUDGET=15
 ```
 
 `GEMINI_API_KEY` is required. The model names are optional and default to the values shown above.
+`CHARS_PER_LINE` and `EXPERIENCE_LINE_BUDGET` calibrate bullet layout for
+your resume template. Set `CHARS_PER_LINE` to the character width of one
+full-width bullet line and `EXPERIENCE_LINE_BUDGET` to the number of lines
+your Experience section has available. Both values must be positive integers.
 
 Do not commit `.env`. It is already excluded by `.gitignore`.
 
@@ -94,6 +100,16 @@ python -m src.main
 ```
 
 Run the command from the repository root so relative data paths resolve correctly.
+
+To extract a resume into a draft bullet bank for review, run:
+
+```bash
+python ingest_resume.py path/to/resume.pdf
+```
+
+PDF, DOCX, TXT, and Markdown files are supported. The script writes
+`data/bullet_bank.draft.json`; review it before using it as the candidate's
+bullet bank.
 
 Example output:
 

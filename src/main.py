@@ -5,6 +5,7 @@ from src.bank import load_bank
 from src.models import BulletBank
 from src.scoring import match
 from src.selection import select_bullets, Layout
+from src.config import settings
 
 
 def run_jd(jd_path: Path, bank: BulletBank) -> None:
@@ -28,20 +29,22 @@ def run_jd(jd_path: Path, bank: BulletBank) -> None:
     print("Weak (could be reworded):", result.weak)
     print("\nFundamentals to prepare for interviews:", jd.fundamentals)
 
-    layout = Layout(budgets={"experience": 15}, chars_per_line=100)
+    layout = Layout(
+        budgets={"experience": settings.experience_line_budget},
+        chars_per_line=settings.chars_per_line,
+    )
     sel = select_bullets(result, bank, layout)
     print(
-        f"\nFull bank score: {sel.full_bank_score} -> "
+        f"\nFull bank score: {sel.full_bank_score}  ->  "
         f"resume score: {sel.projected_score}"
     )
     print("Lines used:", sel.lines_used, "of", layout.budgets)
     for index, bullet in enumerate(sel.chosen, 1):
         print(
             f"{index}. [{bullet.id}] ({bullet.section}, {bullet.lines} lines, "
-            f"+{bullet.gain}) "
-            f"covers: {bullet.covers}"
+            f"+{bullet.gain}) covers: {bullet.covers}"
         )
-        print(f" {bullet.text}")
+        print(f"   {bullet.text}")
     print("Always shown (fixed sections):", sel.fixed_ids)
     print("Not shown on resume:", sel.uncovered)
     print("Only partially shown:", sel.weak)
