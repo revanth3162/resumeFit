@@ -152,7 +152,7 @@ def match(jd: JobDescription, bank: BulletBank, runs: int = 3) -> MatchResult:
             _enforce_evidence(analysis, bank)
             return analysis
         except Exception as e:
-            print(f"vote {i + 1} failed: {type(e).__name__}")
+            print(f"vote {i + 1} failed: {type(e).__name__}: {str(e)[:200]}")
             return None
 
     with ThreadPoolExecutor(max_workers=2) as pool:

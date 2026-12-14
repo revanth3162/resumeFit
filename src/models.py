@@ -14,6 +14,19 @@ class JobDescription(BaseModel):
     responsibilities: list[str] = Field(default_factory=list)
 
 
+class Confirmation(BaseModel):
+    skill: str
+    detail: str = ""
+    added: str
+
+
+class Variant(BaseModel):
+    text: str = Field(min_length=10)
+    origin: Literal["rewrite", "user_edit"]
+    skill: str | None = None
+    added: str
+
+
 class Bullet(BaseModel):
     id: str
     section: Literal["experience", "project", "publication", "other"] = "experience"
@@ -24,6 +37,8 @@ class Bullet(BaseModel):
     text: str = Field(min_length=10)
     skills: list[str] = Field(default_factory=list)
     metrics: list[str] = Field(default_factory=list)
+    confirmations: list[Confirmation] = Field(default_factory=list)
+    variants: list[Variant] = Field(default_factory=list)
 
     @field_validator("skills")
     @classmethod
