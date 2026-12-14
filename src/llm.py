@@ -1,4 +1,4 @@
-"""Reusable Gemini structured-output helpers."""
+"""Reusable Claude structured-output helpers."""
 
 import hashlib
 import json
@@ -6,9 +6,13 @@ import time
 from pathlib import Path
 from typing import TypeVar
 
-import httpx
-from google import genai
-from google.genai import errors, types
+from anthropic import (
+    APIConnectionError,
+    APITimeoutError,
+    Anthropic,
+    InternalServerError,
+    RateLimitError,
+)
 from pydantic import BaseModel, ValidationError
 
 from .config import settings
@@ -17,49 +21,69 @@ from .stats import bump
 
 T = TypeVar("T", bound=BaseModel)
 
-client = genai.Client(
-    api_key=settings.gemini_api_key,
-    http_options=types.HttpOptions(timeout=120_000),
+client = Anthropic(
+    api_key=settings.anthropic_api_key,
+    timeout=120.0,
+    max_retries=0,
 )
 
 
-def _call(prompt: str, config: types.GenerateContentConfig) -> str:
-    models = tuple(dict.fromkeys((settings.llm_model, settings.fallback_model)))
+def _call(
+    prompt: str,
+    system: str,
+    schema: type[T],
+    seed: int,
+    temperature: float,
+) -> str:
+    models = tuple(
+        dict.fromkeys((settings.claude_model, settings.claude_fallback_model))
+    )
     last_error: Exception | None = None
 
     for model_index, model in enumerate(models):
         for attempt in range(3):
             try:
                 bump("calls")
-                resp = client.models.generate_content(
+                run_system = system
+                if seed:
+                    run_system += (
+                        f"\n\nThis is independent run {seed}. "
+                        "Assess only this request."
+                    )
+                response = client.messages.parse(
                     model=model,
-                    contents=prompt,
-                    config=config,
+                    max_tokens=8192,
+                    system=run_system,
+                    messages=[{"role": "user", "content": prompt}],
+                    output_format=schema,
+                    extra_body={"temperature": temperature},
                 )
-                if resp.text is None:
-                    raise RuntimeError("Gemini response did not contain text.")
-                return resp.text
-            except (errors.ServerError, httpx.TimeoutException) as error:
+                if response.parsed_output is None:
+                    raise RuntimeError(
+                        "Claude response did not contain structured output."
+                    )
+                return response.parsed_output.model_dump_json()
+            except (
+                InternalServerError,
+                APIConnectionError,
+                APITimeoutError,
+            ) as error:
                 last_error = error
                 wait = 2**attempt
                 print(f"{model} busy, retrying in {wait}s...")
                 bump("backoff_s", wait)
                 time.sleep(wait)
-            except errors.ClientError as e:
-                if getattr(e, "code", None) != 429:
-                    raise
-                last_error = e
+            except RateLimitError as error:
+                last_error = error
                 wait = 5 * (attempt + 1)
                 print(f"{model} rate limited, retrying in {wait}s...")
                 bump("backoff_s", wait)
                 time.sleep(wait)
 
         if model_index + 1 < len(models):
-            print(f"{model} still unavailable, trying fallback...")
+            print(f"{model} still unavailable, trying Claude fallback...")
 
-    raise RuntimeError(
-        "Gemini is unavailable right now, try again later."
-    ) from last_error
+    raise RuntimeError("Claude is unavailable right now, try again later.") from last_error
 
 
 def generate_structured(
@@ -77,7 +101,9 @@ def generate_structured(
     key = hashlib.sha256(
         json.dumps(
             [
-                settings.llm_model,
+                "anthropic",
+                settings.claude_model,
+                settings.claude_fallback_model,
                 schema.__name__,
                 system,
                 prompt,
@@ -93,17 +119,9 @@ def generate_structured(
         except ValidationError:
             pass
 
-    config = types.GenerateContentConfig(
-        system_instruction=system,
-        response_mime_type="application/json",
-        response_schema=schema,
-        temperature=temperature,
-        seed=seed,
-    )
-
     for attempt in range(retries + 1):
-        text = _call(prompt, config)
         try:
+            text = _call(prompt, system, schema, seed, temperature)
             output = schema.model_validate_json(text)
             if use_cache:
                 path.parent.mkdir(parents=True, exist_ok=True)

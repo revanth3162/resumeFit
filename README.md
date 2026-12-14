@@ -1,6 +1,6 @@
 # ResumeFit
 
-ResumeFit compares a candidate's evidence-based experience with a job description (JD), estimates how well the evidence fits within a resume layout, and suggests safe wording improvements. It uses Google's Gemini API for JD extraction and evidence matching; layout selection and saved-variant selection are deterministic.
+ResumeFit compares a candidate's evidence-based experience with a job description (JD), estimates how well the evidence fits within a resume layout, and suggests safe wording improvements. It uses Anthropic's Claude API for JD extraction and evidence matching; layout selection and saved-variant selection are deterministic.
 
 The main workflow is `resumefit.py`. It analyzes one JD, reports the match, selects bullets for a line budget, suggests rewrites, and lets you confirm missing or weak requirements without inventing resume experience.
 
@@ -22,7 +22,7 @@ The main workflow is `resumefit.py`. It analyzes one JD, reports the match, sele
 ## Requirements and setup
 
 - Python 3.10 or newer
-- A Gemini API key
+- An Anthropic API key
 - Optional for automatic page measurement: `pdflatex` for TeX output or LibreOffice for DOCX output
 
 Create and activate a virtual environment, then install dependencies:
@@ -31,20 +31,20 @@ Create and activate a virtual environment, then install dependencies:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install google-genai pydantic pydantic-settings httpx pypdf python-docx
+python -m pip install anthropic pydantic pydantic-settings pypdf python-docx
 ```
 
 Create a `.env` file in the repository root:
 
 ```dotenv
-GEMINI_API_KEY=your-api-key
+ANTHROPIC_API_KEY=your-api-key
 
 # Optional model overrides
-LLM_MODEL=gemini-3.6-flash
-FALLBACK_MODEL=gemini-3.5-flash-lite
+CLAUDE_MODEL=claude-haiku-5-5
+CLAUDE_FALLBACK_MODEL=claude-sonnet-5-5
 ```
 
-The model defaults are defined in `src/config.py`. Model availability and quotas depend on your Google AI project; rate limits can still apply. Do not commit `.env` or your API key.
+The model defaults are defined in `src/config.py`. Model availability and quotas depend on your Anthropic account; rate limits can still apply. Do not commit `.env` or your API key.
 
 ## Build a bullet bank
 
@@ -138,7 +138,7 @@ Experience bullets compete for the line budget. By default, sections outside the
 - `data/bullet_bank.json.bak` is the previous bank created by a save.
 - `data/bullet_bank.json.pending.json` stores confirmations awaiting wording decisions.
 - `data/jds/` and `data/cache/` are local working data and are excluded from Git. JD extraction and valid structured LLM responses are cached to reduce repeat calls.
-- JD text and resume bullet content used for extraction, matching, rewriting, or advice are sent to the configured Gemini API. The resume-ingestion step redacts email addresses and phone numbers, but does not anonymize other content. Review your data and API provider's terms before use.
+- JD text and resume bullet content used for extraction, matching, rewriting, or advice are sent to the configured Anthropic Claude API. The resume-ingestion step redacts email addresses and phone numbers, but does not anonymize other content. Review your data and API provider's terms before use.
 
 ## Other commands
 
@@ -150,7 +150,7 @@ python -m src.main
 
 Add `--compare` to that command to compare the selected original wording with the proposed rewritten wording. The batch runner does not use the interactive JD-specific variant workflow; use `resumefit.py` for that.
 
-To send a generic connectivity check to Gemini without resume data:
+To send a generic connectivity check to Claude without resume data:
 
 ```bash
 python check_llm.py

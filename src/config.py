@@ -3,11 +3,11 @@ from pydantic import Field
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    gemini_api_key: str
-    llm_model: str = "gemini-3.6-flash"
-    fallback_model: str = "gemini-3.5-flash-lite"
+    anthropic_api_key: str
+    claude_model: str = "claude-haiku-5-5"
+    claude_fallback_model: str = "claude-sonnet-5-5"
     chars_per_line: int = Field(default=100, gt=0)
     experience_line_budget: int = Field(default=15, gt=0)
 

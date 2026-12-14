@@ -9,12 +9,10 @@ class Ping(BaseModel):
 
 
 print(
-    "model:",
-    settings.llm_model,
+    "provider: Anthropic Claude | model:",
+    settings.claude_model,
     "| fallback:",
-    settings.fallback_model,
-    "| offline:",
-    getattr(settings, "offline", "n/a"),
+    settings.claude_fallback_model,
 )
 try:
     print(
