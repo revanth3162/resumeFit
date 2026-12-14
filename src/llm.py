@@ -1,6 +1,9 @@
 """Reusable Gemini structured-output helpers."""
 
+import hashlib
+import json
 import time
+from pathlib import Path
 from typing import TypeVar
 
 import httpx
@@ -9,6 +12,7 @@ from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 from .config import settings
+from .stats import bump
 
 
 T = TypeVar("T", bound=BaseModel)
@@ -26,6 +30,7 @@ def _call(prompt: str, config: types.GenerateContentConfig) -> str:
     for model_index, model in enumerate(models):
         for attempt in range(3):
             try:
+                bump("calls")
                 resp = client.models.generate_content(
                     model=model,
                     contents=prompt,
@@ -38,6 +43,7 @@ def _call(prompt: str, config: types.GenerateContentConfig) -> str:
                 last_error = error
                 wait = 2**attempt
                 print(f"{model} busy, retrying in {wait}s...")
+                bump("backoff_s", wait)
                 time.sleep(wait)
             except errors.ClientError as e:
                 if getattr(e, "code", None) != 429:
@@ -45,6 +51,7 @@ def _call(prompt: str, config: types.GenerateContentConfig) -> str:
                 last_error = e
                 wait = 5 * (attempt + 1)
                 print(f"{model} rate limited, retrying in {wait}s...")
+                bump("backoff_s", wait)
                 time.sleep(wait)
 
         if model_index + 1 < len(models):
@@ -62,9 +69,29 @@ def generate_structured(
     retries: int = 1,
     seed: int = 0,
     temperature: float = 0.0,
+    use_cache: bool = True,
 ) -> T:
     if retries < 0:
         raise ValueError("retries must be zero or greater")
+
+    key = hashlib.sha256(
+        json.dumps(
+            [
+                settings.llm_model,
+                schema.__name__,
+                system,
+                prompt,
+                seed,
+                temperature,
+            ]
+        ).encode()
+    ).hexdigest()[:24]
+    path = Path("data/cache/llm") / f"{key}.json"
+    if use_cache and path.exists():
+        try:
+            return schema.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValidationError:
+            pass
 
     config = types.GenerateContentConfig(
         system_instruction=system,
@@ -77,7 +104,11 @@ def generate_structured(
     for attempt in range(retries + 1):
         text = _call(prompt, config)
         try:
-            return schema.model_validate_json(text)
+            output = schema.model_validate_json(text)
+            if use_cache:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            return output
         except ValidationError as error:
             if attempt == retries:
                 raise
