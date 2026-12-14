@@ -1,74 +1,36 @@
-# Resume Matcher
+# ResumeFit
 
-Resume Matcher compares a job description with a candidate's evidence-based experience bullets using Google's Gemini API. It extracts the JD's skills and qualifications, judges each requirement against the candidate's resume evidence, and produces weighted match scores.
+ResumeFit compares a candidate's evidence-based experience with a job description (JD), estimates how well the evidence fits within a resume layout, and suggests safe wording improvements. It uses Google's Gemini API for JD extraction and evidence matching; layout selection and saved-variant selection are deterministic.
 
-The project is intentionally lightweight and currently exposes its workflow through a Python script rather than a web or desktop interface.
+The main workflow is `resumefit.py`. It analyzes one JD, reports the match, selects bullets for a line budget, suggests rewrites, and lets you confirm missing or weak requirements without inventing resume experience.
 
-## What It Does
+## Features
 
-1. Loads a candidate bullet bank from `data/bullet_bank.json`.
-2. Reads every `.txt` job description in `data/jds/`.
-3. Extracts required skills, preferred skills, fundamentals, responsibilities, and experience requirements with Gemini.
-4. Matches each extracted requirement against the candidate bullets in three independent scoring runs.
-5. Uses a median-style merge to reduce variation between runs.
-6. Selects experience bullets within the configured layout, keeps non-slot sections fixed, and estimates resume coverage.
-7. Prints overall and projected scores, evidence citations, missing requirements, weak matches, and interview fundamentals.
+- Extracts required skills, preferred skills, fundamentals, responsibilities, and experience requirements from a JD.
+- Judges each requirement as `strong`, `partial`, or `none`, with evidence bullet IDs and a short explanation.
+- Runs three independent matching votes and merges their coverage decisions using the median level.
+- Scores required requirements twice as heavily as preferred ones. Strong, partial, and none coverage count as 1, 0.5, and 0 respectively.
+- Selects the best-supported bullets within the configured experience-section line budget. Other selectable sections are fixed on the resume; the Skills inventory is considered present regardless of bullet selection.
+- Reports the full-bank score and estimated score of the selected resume, along with missing, weak, and left-out requirements.
+- Suggests constrained rewrites for selected bullets with partial coverage. Suggestions may only rephrase facts already in the bullet, preserve its numbers and technology terms, and are not saved.
+- Offers an interactive review for weak or missing requirements. You choose a likely bullet, record how you used the skill, and can request AI wording, enter your own wording, add the skill to the Skills inventory, or skip.
+- Checks proposed and user-edited wording against the original bullet and your note. The checks flag unsupported technology-like terms and numbers, dropped original technology terms or numbers, missing confirmed skills, and variants over the line limit. Review proposals yourself; automated checks cannot establish whether a claim is true. Nothing is saved as a variant until you approve it.
+- Saves approved versions alongside the original bullet. For each later JD, plain code picks the version containing the most JD requirement terms (required terms count twice); ties prefer shorter text. Variants exceeding the bullet line limit are ignored.
+- Keeps pending confirmations across runs if model wording could not be completed, and saves bank changes with a backup and atomic file replacement.
+- Can create a reviewable draft bullet bank from a PDF, DOCX, TXT, or Markdown resume.
 
-## Scoring
-
-- **Strong:** Clear direct evidence from an experience bullet or the skills inventory.
-- **Partial:** Related or indirect evidence, or a skill mentioned only in the skills inventory.
-- **None:** No meaningful evidence found.
-
-Required requirements carry twice the weight of preferred requirements. The weighted overall score is calculated from 0 to 100.
-
-Each requirement in the output includes:
-
-- Coverage level: `strong`, `partial`, or `none`
-- Importance: `required` or `preferred`
-- Supporting bullet IDs
-- A short explanation
-
-## Project Structure
-
-```text
-.
-├── src/
-│   ├── main.py       # Example entry point and result display
-│   ├── extract.py    # Job-description extraction and JD cache
-│   ├── bank.py       # Bullet-bank loader
-│   ├── llm.py        # Gemini API and structured-output helpers
-│   ├── models.py     # Pydantic data models
-│   ├── scoring.py    # Evidence matching and score calculation
-│   ├── selection.py  # Selects bullets for resume space and estimates coverage
-│   └── config.py     # Environment configuration
-├── data/
-│   ├── bullet_bank.json
-│   ├── jds/          # Local job descriptions, one UTF-8 text file per JD
-│   └── cache/       # Cached extracted job descriptions
-├── .env               # Local API configuration
-└── .gitignore
-```
-
-## Prerequisites
+## Requirements and setup
 
 - Python 3.10 or newer
-- A Google Gemini API key
+- A Gemini API key
 
-## Setup
-
-Create and activate a virtual environment:
+Create and activate a virtual environment, then install dependencies:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-```
-
-Install the runtime dependencies:
-
-```bash
 python -m pip install --upgrade pip
-python -m pip install google-genai pydantic pydantic-settings
+python -m pip install google-genai pydantic pydantic-settings httpx pypdf python-docx
 ```
 
 Create a `.env` file in the repository root:
@@ -76,93 +38,114 @@ Create a `.env` file in the repository root:
 ```dotenv
 GEMINI_API_KEY=your-api-key
 
-# Optional overrides
+# Optional model overrides
 LLM_MODEL=gemini-3.6-flash
 FALLBACK_MODEL=gemini-3.5-flash-lite
-CHARS_PER_LINE=100
-EXPERIENCE_LINE_BUDGET=15
 ```
 
-`GEMINI_API_KEY` is required. The model names are optional and default to the values shown above.
-Both defaults support free-tier usage; rate limits still depend on your project and can return 429 responses.
-`CHARS_PER_LINE` and `EXPERIENCE_LINE_BUDGET` calibrate bullet layout for
-your resume template. Set `CHARS_PER_LINE` to the character width of one
-full-width bullet line and `EXPERIENCE_LINE_BUDGET` to the number of lines
-your Experience section has available. Both values must be positive integers.
+The model defaults are defined in `src/config.py`. Model availability and quotas depend on your Google AI project; rate limits can still apply. Do not commit `.env` or your API key.
 
-Do not commit `.env`. It is already excluded by `.gitignore`.
+## Build a bullet bank
 
-## Usage
-
-Place one or more UTF-8 job description text files in `data/jds/`, then run:
-
-```bash
-python -m src.main
-```
-
-Run the command from the repository root so relative data paths resolve correctly.
-
-To extract a resume into a draft bullet bank for review, run:
+The safest way to create a bank is to generate a draft and review it:
 
 ```bash
 python ingest_resume.py path/to/resume.pdf
 ```
 
-PDF, DOCX, TXT, and Markdown files are supported. The script writes
-`data/bullet_bank.draft.json`; review it before using it as the candidate's
-bullet bank.
+PDF, DOCX, TXT, and Markdown files are supported. The extractor aims to copy bullet text rather than rewrite it, validates extracted text against the source, and reports items it rejected or may have missed. Email addresses and phone numbers are redacted before the resume is sent for extraction. DOCX tables are not read, and scanned PDFs need OCR before ingestion. Review `data/bullet_bank.draft.json`, then copy the approved content to `data/bullet_bank.json`.
 
-Example output:
+Alternatively, if no bank exists, the main CLI can create one directly from a resume:
 
-```text
-Overall: 62.5  Required: 60.0  Preferred: 66.7
-
-[strong ] (required) Java -> [b010]
-           Clear Java and Spring Boot evidence is provided.
-
-Missing: System Design
-Weak (could be reworded): Cloud Architecture
+```bash
+python resumefit.py --jd path/to/job-description.txt --resume path/to/resume.pdf
 ```
 
-## Data Files
+This writes `data/bullet_bank.json` immediately. Review it before relying on its contents.
 
-### `data/bullet_bank.json`
-
-Contains the candidate's self-declared skills and achievement bullets.
-
-Each bullet should include:
+Each bullet has a unique ID and retains its original text. A typical entry is:
 
 ```json
 {
   "id": "b001",
+  "section": "experience",
+  "selectable": true,
   "company": "Example Company",
   "role": "Software Engineer",
   "project": "Project name",
   "text": "Describe the action, implementation, and measurable result.",
   "skills": ["Python", "REST APIs"],
-  "metrics": ["30% faster"]
+  "metrics": ["30% faster"],
+  "confirmations": [],
+  "variants": []
 }
 ```
 
-Bullet IDs must be unique. Only bullets and the `skills_inventory` entry are accepted as evidence citations.
+`confirmations` records skills you have confirmed using and your notes about that work. `variants` stores approved wording alternatives with their origin and date. Both fields default to empty lists, so older bank files continue to load. Keep the bank truthful: only confirm work you could explain in an interview.
 
-### `data/jds/`
+## Analyze a job description
 
-Contains the source job descriptions, one `.txt` file per job. The runner analyzes each file and labels its output by filename. This directory is excluded from Git. Extracted results are cached by job-description text hash in `data/cache/`.
+Run the main workflow from the repository root:
 
-Delete a cache JSON file when you want to force re-extraction of that exact JD.
+```bash
+python resumefit.py --jd path/to/job-description.txt
+```
 
-## Development Notes
+The JD can be PDF, DOCX, TXT, or Markdown. The default bank path is `data/bullet_bank.json`. The CLI options are:
 
-- Structured LLM responses are validated against Pydantic models.
-- JD extraction is cached to avoid repeated Gemini calls for identical text.
-- Matching runs three times with a fixed seed and temperature of `0.3`; the coverage decisions are merged deterministically.
-- Gemini server errors are retried up to three times with exponential backoff before trying the configured fallback model.
-- Invalid structured responses receive one additional validation/retry prompt.
+```text
+--jd      Job description file (required)
+--resume  Resume file; used to build the bank only when it does not exist
+--bank    Bullet-bank path (default: data/bullet_bank.json)
+--lines   Experience-section line budget (default: 15)
+--cpl     Approximate characters per line (default: 100)
+```
 
-Before changing matching behavior, verify:
+For example:
 
-- The same JD and bullet bank produce stable results.
-- Invalid bullet IDs are rejected or removed from evidence.
-- Required and preferred score weighting remains explicit.
-- Pydantic validation errors remain visible rather than being silently ignored.
+```bash
+python resumefit.py --jd data/jds/backend-role.pdf --bank data/bullet_bank.json --lines 15 --cpl 100
+```
+
+The report includes the full-bank fit, estimated fit of the selected resume, selected bullet text, suggested rewrites, missing and weak requirements, and advice for addressing gaps. After the report, the interactive review asks whether a non-strong requirement is represented by existing work. You can:
+
+- Choose a likely bullet (or list all selectable bullets).
+- Add a note explaining how you used the skill.
+- Request a checked AI proposal for later approval, write and validate your own version, add the skill to the Skills inventory only, or skip.
+- Accept, edit, or reject an AI proposal. Approved wording is stored as a variant; the original is never overwritten.
+
+Skills added to the inventory are treated as present in the Skills section, but do not count as demonstrated by an experience bullet. Pending notes are stored next to the bank in a `.pending.json` file so they can be revisited after a failed model call. Bank saves keep a `.bak` copy of the previous file.
+
+## Scoring and selection
+
+JD extraction is cached by the JD text. Matching asks the model to cite only IDs in the bank (or `skills` for the Skills inventory); unsupported IDs are removed. A skills-inventory-only match can be at most partial. If all three judging calls fail, the run stops with an error instead of presenting a fabricated score.
+
+Before matching, each bullet is represented by its best eligible saved version for that JD. Variant selection uses exact term boundaries against extracted required and preferred skills. A required term is worth two hits and a preferred term one; the highest hit count wins, with shorter text breaking ties. Variants longer than the configured maximum of three lines are not considered.
+
+Experience bullets compete for the line budget. By default, sections outside the budget (such as projects or publications) remain fixed, while experience bullets are selected to maximize requirement coverage. Bullets over three lines are skipped for budgeted sections. The projected score estimates coverage from the text selected for the page, including fixed sections and the Skills inventory; it is not a guarantee of how an employer or ATS will score the resume.
+
+## Data and privacy
+
+- `data/bullet_bank.json` is your personal evidence bank and is excluded from Git.
+- `data/bullet_bank.json.bak` is the previous bank created by a save.
+- `data/bullet_bank.json.pending.json` stores confirmations awaiting wording decisions.
+- `data/jds/` and `data/cache/` are local working data and are excluded from Git. JD extraction and valid structured LLM responses are cached to reduce repeat calls.
+- JD text and resume bullet content used for extraction, matching, rewriting, or advice are sent to the configured Gemini API. The resume-ingestion step redacts email addresses and phone numbers, but does not anonymize other content. Review your data and API provider's terms before use.
+
+## Other commands
+
+The earlier batch runner remains available for analyzing every `.txt` file in `data/jds/` against the bank:
+
+```bash
+python -m src.main
+```
+
+Add `--compare` to that command to compare the selected original wording with the proposed rewritten wording. The batch runner does not use the interactive JD-specific variant workflow; use `resumefit.py` for that.
+
+To send a generic connectivity check to Gemini without resume data:
+
+```bash
+python check_llm.py
+```
+
+This makes a live API request and uses the configured API key.
