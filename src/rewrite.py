@@ -18,6 +18,27 @@ class RewriteBatchOut(BaseModel):
     items: list[RewriteItemOut] = Field(default_factory=list)
 
 
+class NormalizedContext(BaseModel):
+    normalized: str = ""
+    technologies: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+    outcomes: list[str] = Field(default_factory=list)
+    uncertainties: list[str] = Field(default_factory=list)
+
+
+class NormalizedContextItem(BaseModel):
+    id: str
+    normalized: str = ""
+    technologies: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+    outcomes: list[str] = Field(default_factory=list)
+    uncertainties: list[str] = Field(default_factory=list)
+
+
+class NormalizedContextBatch(BaseModel):
+    items: list[NormalizedContextItem] = Field(default_factory=list)
+
+
 class RewrittenBullet(BaseModel):
     id: str
     original: str
@@ -33,16 +54,17 @@ SYSTEM = (
     "user-confirmed context into one concise, relevant bullet. Rewrite each supplied bullet "
     "independently and return one item per supplied id, preserving each id exactly. You may "
     "use only facts from that bullet or its supplied user-confirmed context. Preserve every "
-    "number in the original; add a number, technology, tool, employer, team size, or outcome "
+    "number and every technology-like term in the original; add a number, technology, tool, employer, team size, or outcome "
     "only when it appears in the supplied user-confirmed context. For 'terms you may use' "
     "you may adopt that exact wording where natural; for 'topics to lead with' use only words "
     "already in the original and put that part first. Start with a strong past-tense verb; "
     "no first person. Improve grammar, clarity, and technical precision where the facts support it. "
-    "When the supplied context adds relevant work, explicitly incorporate its most valuable "
-    "supported detail; combine the original and context, compressing or replacing less relevant "
-    "wording as needed to meet the line limit. Do not ignore relevant context. Do not invent facts "
-    "or contradict the original. Avoid merely cosmetic edits. Put each rewritten bullet in its "
-    "item's 'text' field. If no meaningful improvement is possible, return that bullet unchanged."
+    "The stated line limit is a hard requirement. If needed, remove redundant or lower-priority "
+    "narrative and optional context to meet it; do not exceed the limit just to include every "
+    "context detail. Keep required original terms and numbers, using compact slash-separated "
+    "lists or parentheses where natural. Do not invent facts or contradict the original. "
+    "Avoid merely cosmetic edits. Put each rewritten bullet in its item's 'text' field. "
+    "If no meaningful improvement is possible, return that bullet unchanged."
 )
 
 NUM = re.compile(r"\d+(?:[.,]\d+)?")
@@ -115,15 +137,29 @@ def _batch_prompt(
     candidates: list[tuple[Bullet, list[str], list[str], list[str]]],
     confirmed: tuple[str, ...],
     line_budgets: dict[str, int],
+    chars_per_line: int,
     rejected: dict[str, str] | None = None,
 ) -> str:
     sections = []
     for bullet, strong, partial, context in candidates:
         context_lines = "\n".join(f"  - {item}" for item in context) or "  - none"
+        required_terms = list(
+            dict.fromkeys(
+                token
+                for index, token in enumerate(_tokens(bullet.text))
+                if _tech_like(token, index == 0)
+            )
+        )
+        required_numbers = list(dict.fromkeys(NUM.findall(bullet.text)))
+        usable_chars = max(1, int(chars_per_line * 0.95))
         section = (
             f"[{bullet.id}]\n"
             f"Original bullet: {bullet.text}\n"
             f"Line limit: {line_budgets[bullet.id]} lines.\n"
+            f"Approximate character limit: "
+            f"{line_budgets[bullet.id] * usable_chars} characters.\n"
+            f"Original terms to preserve: {', '.join(required_terms) or 'none'}\n"
+            f"Original numbers to preserve: {', '.join(required_numbers) or 'none'}\n"
             f"Terms you may use: {', '.join(strong + list(confirmed)) or 'none'}\n"
             f"Topics to lead with: {', '.join(partial) or 'none'}\n"
             f"User-confirmed context:\n{context_lines}"
@@ -131,8 +167,9 @@ def _batch_prompt(
         if rejected and bullet.id in rejected:
             section += (
                 f"\nYour previous rewrite failed checks: {rejected[bullet.id]}. "
-                "Rewrite it more concisely, include the most relevant supplied context, "
-                "and comply with the line limit."
+                "Rewrite the whole bullet more concisely. The line limit is mandatory: "
+                "remove optional context and compress narrative while preserving the "
+                "listed original terms and numbers."
             )
         sections.append(section)
     return (
@@ -140,6 +177,87 @@ def _batch_prompt(
         "Rewrite the following bullets independently:\n\n"
         + "\n\n".join(sections)
     )
+
+
+def normalize_context_batch(
+    bank: BulletBank,
+    extra_context: dict[str, str],
+) -> dict[str, NormalizedContext]:
+    """Turn rough user context into factual, canonical evidence text."""
+    if not extra_context:
+        return {}
+
+    by_id = {bullet.id: bullet for bullet in bank.bullets}
+    blocks = []
+    for bullet_id, rough_context in extra_context.items():
+        bullet = by_id.get(bullet_id)
+        if bullet is None:
+            continue
+        known_terms = list(
+            dict.fromkeys(
+                [*bullet.skills, *bank.skills_inventory]
+            )
+        )
+        blocks.append(
+            f"[{bullet_id}]"
+            f"\nOriginal bullet: {bullet.text}"
+            f"\nKnown resume terms: {', '.join(known_terms) or 'none'}"
+            f"\nUser's rough context: {rough_context}"
+        )
+
+    if not blocks:
+        return {}
+
+    prompt = (
+        "Normalize the user context for each resume bullet.\n"
+        "Preserve every explicitly stated fact. Correct grammar and spelling. "
+        "Canonicalize technology names only when the name is clear from the context "
+        "or present in the known resume terms. Do not expand guesses into facts.\n"
+        "For each item return:\n"
+        "- normalized: concise factual context, in complete sentences\n"
+        "- technologies: exact technology names supported by the text\n"
+        "- metrics: numbers or quantities explicitly stated\n"
+        "- outcomes: measurable or explicit outcomes\n"
+        "- uncertainties: claims that need user confirmation\n\n"
+        + "\n\n".join(blocks)
+    )
+    try:
+        output = generate_structured(
+            prompt,
+            (
+                "You extract and clean evidence for a resume. Never invent facts, "
+                "technology names, metrics, employers, teams, or outcomes. "
+                "If a term is unclear, put it in uncertainties and do not promote "
+                "it into technologies or normalized context."
+            ),
+            NormalizedContextBatch,
+            seed=1,
+        )
+    except Exception as error:
+        print(
+            f"  context normalization unavailable "
+            f"({type(error).__name__}); using the user's wording."
+        )
+        return {
+            bullet_id: NormalizedContext(normalized=rough_context)
+            for bullet_id, rough_context in extra_context.items()
+        }
+
+    normalized = {}
+    for item in output.items:
+        normalized[item.id] = NormalizedContext(
+            normalized=item.normalized,
+            technologies=item.technologies,
+            metrics=item.metrics,
+            outcomes=item.outcomes,
+            uncertainties=item.uncertainties,
+        )
+    for bullet_id, rough_context in extra_context.items():
+        normalized.setdefault(
+            bullet_id,
+            NormalizedContext(normalized=rough_context),
+        )
+    return normalized
 
 
 def _evaluate_batch(
@@ -210,6 +328,7 @@ def rewrite_selection(
     rewrite_all_selected: bool = False,
 ) -> list[RewrittenBullet]:
     by_id = {bullet.id: bullet for bullet in bank.bullets}
+    normalized_context = normalize_context_batch(bank, extra_context or {})
     candidates = []
     unchanged = {}
     for chosen_bullet in sel.chosen:
@@ -239,7 +358,10 @@ def rewrite_selection(
                         if note.strip()
                     ),
                     *(
-                        [extra_context[bullet.id].strip()]
+                        [
+                            normalized_context[bullet.id].normalized.strip()
+                            or extra_context[bullet.id].strip()
+                        ]
                         if extra_context
                         and extra_context.get(bullet.id, "").strip()
                         else []
@@ -263,15 +385,35 @@ def rewrite_selection(
                 note="nothing to improve, unchanged",
             )
 
+    rewrite_ids = [chosen.id for chosen in sel.chosen]
+    if rewrite_all_selected:
+        for bullet_id in sel.fixed_ids:
+            bullet = by_id.get(bullet_id)
+            if bullet is None or bullet.section not in {"project", "publication"}:
+                continue
+            if bullet_id in rewrite_ids:
+                continue
+            context = [
+                note.strip()
+                for note in bullet.context_notes
+                if note.strip()
+            ]
+            candidates.append((bullet, [], [], context))
+            rewrite_ids.append(bullet_id)
+
     line_budgets = {
-        bullet.id: max_lines_per_bullet
+        bullet.id: (
+            2
+            if bullet.section in {"project", "publication"}
+            else max_lines_per_bullet
+        )
         for bullet, _, _, _ in candidates
     }
 
     completed = unchanged.copy()
     if candidates:
         prompt = _batch_prompt(
-            jd.title, candidates, confirmed, line_budgets
+            jd.title, candidates, confirmed, line_budgets, chars_per_line
         )
         output = generate_structured(
             prompt,
@@ -301,6 +443,7 @@ def rewrite_selection(
                 retry_candidates,
                 confirmed,
                 line_budgets,
+                chars_per_line,
                 remaining,
             )
             retry_output = generate_structured(
@@ -333,7 +476,7 @@ def rewrite_selection(
                     ),
                 )
 
-    return [completed[chosen.id] for chosen in sel.chosen]
+    return [completed[bullet_id] for bullet_id in rewrite_ids if bullet_id in completed]
 
 
 class GapAdvice(BaseModel):

@@ -7,12 +7,19 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.bank import save_bank
+from src.document import _skill_lines
 from src.latex import build_fit_tex
-from src.models import Bullet, BulletBank, JobDescription
+from src.models import Bullet, BulletBank, JobDescription, Variant
+from src.profile import Profile
 from src.rewrite import (
+    NormalizedContext,
+    NormalizedContextBatch,
+    NormalizedContextItem,
     RewriteBatchOut,
     RewriteItemOut,
     RewrittenBullet,
+    _batch_prompt,
+    normalize_context_batch,
     rewrite_selection,
 )
 from src.scoring import MatchResult, _build_prompt
@@ -30,6 +37,254 @@ def make_bullet(bullet_id: str, text: str) -> Bullet:
 
 
 class ResumeWorkflowTests(unittest.TestCase):
+    def test_compression_retry_lists_original_terms_and_hard_limit(self):
+        boot = make_bullet(
+            "b007",
+            "Led the Spring Boot 4 migration (javax to Jakarta, Jackson fixes) "
+            "across 7 owned services and onboarded 4 engineers.",
+        )
+        reports = make_bullet(
+            "b003",
+            "Scaled VM report apps to ECS, producing 70K reports/day "
+            "(PDF/CSV/XLS), with Grafana monitoring ahead of SLA.",
+        )
+
+        prompt = _batch_prompt(
+            "Software Engineer",
+            [(boot, [], [], []), (reports, [], [], [])],
+            (),
+            {"b007": 3, "b003": 3},
+            100,
+            {"b007": "longer than 3 lines", "b003": "dropped 'PDF'"},
+        )
+
+        self.assertIn("Approximate character limit: 285 characters", prompt)
+        self.assertIn(
+            "Original terms to preserve: Spring, Boot, Jakarta, Jackson",
+            prompt,
+        )
+        self.assertIn(
+            "Original terms to preserve: VM, ECS, 70K, PDF, CSV, XLS, "
+            "Grafana, SLA",
+            prompt,
+        )
+        self.assertIn("The line limit is mandatory", prompt)
+
+    def test_resume_fit_project_bullet_fits_two_lines(self):
+        bank = BulletBank.model_validate_json(
+            Path("data/bullet_bank.json").read_text(encoding="utf-8")
+        )
+        bullet = next(
+            item for item in bank.bullets if item.id == "b013"
+        )
+
+        self.assertEqual(bullet.section, "project")
+        self.assertLessEqual(bullet_lines(bullet.text, 100), 2)
+        self.assertIn("Anthropic Claude LLM", bullet.skills)
+        self.assertIn("Anthropic Claude LLM", bullet.text)
+
+    def test_project_and_publication_rewrites_use_two_line_budget(self):
+        project = make_bullet(
+            "p001",
+            "Built an organization-wide observability dashboard "
+            "that supports 50+ releases.",
+        ).model_copy(update={"section": "project"})
+        publication = make_bullet(
+            "pub001",
+            "Published research on EEG-based emotion recognition "
+            "using multi-channel neural signal analysis.",
+        ).model_copy(update={"section": "publication"})
+        bank = BulletBank(bullets=[project, publication])
+        selection = Selection(
+            chosen=[],
+            fixed_ids=["p001", "pub001"],
+            lines_used={"experience": 0},
+            full_bank_score=0,
+            projected_score=0,
+            uncovered=[],
+            weak=[],
+            skipped_long=[],
+        )
+        result = MatchResult(
+            score=0,
+            required_score=0,
+            preferred_score=0,
+            matches=[],
+            missing=[],
+            weak=[],
+        )
+        prompts = []
+
+        def fake_generate(prompt, _system, _schema, seed):
+            prompts.append(prompt)
+            return RewriteBatchOut(
+                items=[
+                    RewriteItemOut(
+                        id="p001",
+                        text="Built an observability dashboard supporting 50+ releases.",
+                    ),
+                    RewriteItemOut(
+                        id="pub001",
+                        text="Published EEG-based emotion recognition research.",
+                    ),
+                ]
+            )
+
+        with patch("src.rewrite.generate_structured", side_effect=fake_generate):
+            rewrites = rewrite_selection(
+                JobDescription(title="Software Engineer"),
+                result,
+                selection,
+                bank,
+                chars_per_line=100,
+                rewrite_all_selected=True,
+            )
+
+        self.assertIn("Line limit: 2 lines.", prompts[0])
+        self.assertEqual({rewrite.id for rewrite in rewrites}, {"p001", "pub001"})
+
+    def test_rewrite_uses_original_bullet_instead_of_jd_variant(self):
+        original = (
+            "Led the Spring Boot 4 migration (javax to Jakarta, Jackson fixes) "
+            "across 7 owned services."
+        )
+        variant = "Led a Spring Boot 4 migration across 7 owned services."
+        bullet = make_bullet("b007", original).model_copy(
+            update={
+                "variants": [
+                    Variant(
+                        text=variant,
+                        origin="rewrite",
+                        skill="Spring Boot 4",
+                        added="2026-12-15",
+                    )
+                ]
+            }
+        )
+        bank = BulletBank(bullets=[bullet])
+        effective = BulletBank(
+            bullets=[bullet.model_copy(update={"text": variant})]
+        )
+        selection = Selection(
+            chosen=[
+                SelectedBullet(
+                    id="b007",
+                    section="experience",
+                    text=variant,
+                    lines=2,
+                    covers=[],
+                    gain=1.0,
+                )
+            ],
+            fixed_ids=[],
+            lines_used={"experience": 2},
+            full_bank_score=0,
+            projected_score=0,
+            uncovered=[],
+            weak=[],
+            skipped_long=[],
+        )
+        result = MatchResult(
+            score=0,
+            required_score=0,
+            preferred_score=0,
+            matches=[],
+            missing=[],
+            weak=[],
+        )
+        prompts = []
+
+        def fake_generate(prompt, _system, _schema, seed):
+            prompts.append(prompt)
+            return RewriteBatchOut(
+                items=[RewriteItemOut(id="b007", text=variant)]
+            )
+
+        with patch("src.rewrite.generate_structured", side_effect=fake_generate):
+            rewrites = rewrite_selection(
+                JobDescription(title="Software Engineer"),
+                result,
+                selection,
+                bank,
+                chars_per_line=100,
+                rewrite_all_selected=True,
+            )
+
+        self.assertIn(original, prompts[0])
+        self.assertEqual(rewrites[0].rewritten, original)
+
+    def test_additional_skills_are_classified_into_existing_groups(self):
+        profile = Profile(
+            name="Example",
+            skill_groups={
+                "Programming Languages": ["Java", "Python"],
+                "Backend Technologies": ["Spring Boot", "Apache Kafka"],
+                "Cloud and Data": ["AWS S3", "Kubernetes"],
+                "DevOps and Observability": ["Jenkins", "Grafana"],
+                "Database Systems": ["MongoDB", "SQL Server"],
+            },
+        )
+        bank = BulletBank(
+            bullets=[],
+            skills_inventory=[
+                "Java",
+                "Docker",
+                "PostgreSQL",
+                "REST APIs",
+                "TypeScript",
+            ],
+        )
+
+        lines = dict(_skill_lines(profile, bank, []))
+
+        self.assertNotIn("Additional", lines)
+        self.assertIn("Docker", lines["DevOps and Observability"])
+        self.assertIn("PostgreSQL", lines["Database Systems"])
+        self.assertIn("REST APIs", lines["Backend Technologies"])
+        self.assertIn("TypeScript", lines["Programming Languages"])
+
+    def test_context_normalization_canonicalizes_supported_terms(self):
+        bullet = make_bullet(
+            "b001",
+            "Built payment microservices using Kafka.",
+        )
+        bank = BulletBank(
+            bullets=[bullet],
+            skills_inventory=["Apache Kafka", "Spring Boot"],
+        )
+        prompts = []
+
+        def fake_generate(prompt, _system, schema, seed):
+            prompts.append(prompt)
+            self.assertIs(schema, NormalizedContextBatch)
+            return NormalizedContextBatch(
+                items=[
+                    NormalizedContextItem(
+                        id="b001",
+                        normalized=(
+                            "Migrated cache handling to Spring Boot caching "
+                            "and reduced API response time."
+                        ),
+                        technologies=["Spring Boot", "Kafka"],
+                        outcomes=["Reduced API response time"],
+                    )
+                ]
+            )
+
+        with patch("src.rewrite.generate_structured", side_effect=fake_generate):
+            result = normalize_context_batch(
+                bank,
+                {"b001": "fixed the spring cache and api became faster"},
+            )
+
+        self.assertIn("Known resume terms", prompts[0])
+        self.assertEqual(
+            result["b001"].normalized,
+            "Migrated cache handling to Spring Boot caching "
+            "and reduced API response time.",
+        )
+        self.assertIn("Spring Boot", result["b001"].technologies)
+
     def test_saved_context_is_included_in_matching_prompt(self):
         note = "Owned the migration to Kafka"
         bank = BulletBank(
@@ -205,7 +460,22 @@ class ResumeWorkflowTests(unittest.TestCase):
             missing=[],
             weak=[],
         )
-        with patch("src.rewrite.generate_structured", side_effect=fake_generate):
+        normalized = {
+            "b001": NormalizedContext(
+                normalized=(
+                    "Owned the migration to Kafka and improved "
+                    "the payment workflow."
+                ),
+                technologies=["Kafka"],
+            )
+        }
+        with (
+            patch(
+                "src.rewrite.normalize_context_batch",
+                return_value=normalized,
+            ),
+            patch("src.rewrite.generate_structured", side_effect=fake_generate),
+        ):
             rewrites = rewrite_selection(
                 JobDescription(title="Software Engineer"),
                 result,

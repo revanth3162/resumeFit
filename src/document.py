@@ -1,6 +1,7 @@
 import shutil
 import subprocess
 import tempfile
+import re
 from pathlib import Path
 
 from docx import Document
@@ -130,6 +131,67 @@ def _skill_lines(
     def rank(skill: str) -> int:
         return 0 if any(has_term(term, skill) for term in jd_terms) else 1
 
+    def classify(skill: str) -> str:
+        skill_tokens = set(re.findall(r"[a-z0-9+#]+", skill.lower()))
+
+        normalized = skill.lower()
+        families = [
+            (
+                ("devops", "observability"),
+                (
+                    "docker", "kubernetes", "helm", "terraform", "ansible",
+                    "jenkins", "ci/cd", "ci cd", "grafana", "monitor",
+                    "aws", "azure", "gcp", "ecs", "vault", "deploy",
+                    "teamcity", "autosys", "linux",
+                ),
+            ),
+            (
+                ("database", "data"),
+                (
+                    "sql", "postgres", "mysql", "oracle", "mongo",
+                    "redis", "cassandra", "dynamo", "liquibase",
+                    "database", "parquet", "trino", "warehouse",
+                ),
+            ),
+            (
+                ("backend", "technology", "framework"),
+                (
+                    "spring", "kafka", "rest", "api", "microservice",
+                    "server", "event", "cache", "grpc", "graphql",
+                    "node", "django", "flask", "react",
+                ),
+            ),
+            (
+                ("programming", "language"),
+                (
+                    "java", "kotlin", "python", "typescript", "javascript",
+                    "scala", "golang", "go ", "c++", "c#", "ruby",
+                    "rust", "php", "swift",
+                ),
+            ),
+        ]
+        for labels, terms in families:
+            if any(term in normalized for term in terms):
+                for keyword in labels:
+                    for label in profile.skill_groups:
+                        if keyword in label.lower():
+                            return label
+
+        existing_labels = list(profile.skill_groups)
+        if not existing_labels:
+            return "Skills"
+        return max(
+            existing_labels,
+            key=lambda label: sum(
+                1
+                for item in profile.skill_groups[label]
+                if any(
+                    token in skill_tokens
+                    for token in re.findall(r"[a-z0-9+#]+", item.lower())
+                )
+            ),
+        )
+
     if not profile.skill_groups:
         return (
             [("Skills", sorted(bank.skills_inventory, key=rank))]
@@ -140,14 +202,25 @@ def _skill_lines(
         (label, sorted(items, key=rank))
         for label, items in profile.skill_groups.items()
     ]
-    flat = [item.lower() for items in profile.skill_groups.values() for item in items]
-    extra = [
-        skill
-        for skill in bank.skills_inventory
-        if not any(has_term(skill, item) for item in flat)
+    flat = [
+        item.lower()
+        for items in profile.skill_groups.values()
+        for item in items
     ]
-    if extra:
-        lines.append(("Additional", sorted(extra, key=rank)))
+    classified = {label: set(items) for label, items in lines}
+    for skill in bank.skills_inventory:
+        if any(has_term(skill, item) for item in flat):
+            continue
+        label = classify(skill)
+        if label not in classified:
+            classified[label] = set()
+        classified[label].add(skill)
+
+    lines = [
+        (label, sorted(classified[label], key=rank))
+        for label in profile.skill_groups
+        if classified.get(label)
+    ]
     return lines
 
 

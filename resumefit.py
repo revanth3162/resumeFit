@@ -15,7 +15,7 @@ from src.parse import read_resume_text
 from src.profile import load_profile
 from src.rewrite import advise_gaps, rewrite_selection
 from src.scoring import match
-from src.selection import Layout, select_bullets
+from src.selection import Layout, bullet_lines, select_bullets
 from src.versions import effective_bank
 
 
@@ -164,6 +164,7 @@ def make_resume(a, jd, bank, layout, sel, approved_rewrites) -> None:
     ]
     gains = dict(sel.initial_gains)
     gains.update({chosen.id: chosen.gain for chosen in sel.chosen})
+    gains.update({bullet_id: 0.0 for bullet_id in fixed})
     selected_ids = set(ids)
     bank_order = {bullet.id: index for index, bullet in enumerate(eff.bullets)}
     candidate_ids = sorted(
@@ -252,8 +253,8 @@ def main():
     ap.add_argument(
         "--lines",
         type=int,
-        default=18,
-        help="line budget for the experience section (default: 18)",
+        default=None,
+        help="experience line budget (default: fill all available resume space)",
     )
     ap.add_argument(
         "--cpl", type=int, default=100, help="characters per line"
@@ -287,7 +288,30 @@ def main():
     bank = load_bank(str(bank_path))
 
     jd = extract_jd(read_resume_text(args.jd))
-    layout = Layout(budgets={"experience": args.lines}, chars_per_line=args.cpl)
+    if args.lines is None:
+        effective_for_layout = effective_bank(bank, jd, args.cpl, 3)
+        experience_lines = sum(
+            bullet_lines(
+                bullet.text,
+                args.cpl,
+            )
+            for bullet in effective_for_layout.bullets
+            if bullet.selectable
+            and bullet.section == "experience"
+            and bullet_lines(bullet.text, args.cpl)
+            <= 3
+        )
+        experience_budget = max(experience_lines, 1)
+        print(
+            f"Experience line budget: automatic ({experience_budget} lines "
+            "available across selectable bullets)"
+        )
+    else:
+        experience_budget = args.lines
+    layout = Layout(
+        budgets={"experience": experience_budget},
+        chars_per_line=args.cpl,
+    )
     previous = None
     approved_rewrites: dict[str, str] = {}
     asked_context: set[str] = set()
@@ -315,7 +339,7 @@ def main():
             jd,
             result,
             selection,
-            effective,
+            bank,
             chars_per_line=args.cpl,
             max_lines_per_bullet=layout.max_lines_per_bullet,
             extra_context=extra_context,
