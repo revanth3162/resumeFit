@@ -1,12 +1,16 @@
 import argparse
+import re
 import sys
 from pathlib import Path
 
 from src.bank import load_bank, save_bank
 from src.confirm import review_gaps
+from src.document import build_fit, verify_text
 from src.extract import extract_jd
 from src.ingest import ingest_resume
+from src.latex import build_fit_tex
 from src.parse import read_resume_text
+from src.profile import load_profile
 from src.rewrite import advise_gaps, rewrite_selection
 from src.scoring import match
 from src.selection import Layout, select_bullets
@@ -41,6 +45,70 @@ def report(jd, result, sel, rewrites, advice, left_out):
         print("\nIn your bank but did not fit on the page:", left_out)
 
 
+def make_resume(a, jd, bank, layout, sel, rewrites) -> None:
+    profile = load_profile(a.profile)
+    eff = effective_bank(bank, jd, a.cpl, layout.max_lines_per_bullet)
+    by_id = {bullet.id: bullet for bullet in eff.bullets}
+    fixed = set(sel.fixed_ids)
+    ids = [chosen.id for chosen in sel.chosen] + [
+        bullet.id for bullet in eff.bullets if bullet.id in fixed
+    ]
+    bullets = [by_id[bullet_id] for bullet_id in ids]
+    gains = {chosen.id: chosen.gain for chosen in sel.chosen}
+    jd_terms = [*jd.required_skills, *jd.preferred_skills]
+    slug = re.sub(r"[^a-z0-9]+", "-", jd.title.lower()).strip("-")[:40] or "resume"
+
+    # Rewrite suggestions are review-only; only saved variants are rendered.
+    if a.format == "docx":
+        out = a.out or f"output/resume_{slug}.docx"
+        pages, dropped, final = build_fit(
+            profile,
+            bullets,
+            eff,
+            jd_terms,
+            out,
+            gains,
+            max_pages=a.pages,
+            page=a.page,
+        )
+        tool = "LibreOffice"
+    else:
+        out = a.out or f"output/resume_{slug}.tex"
+        pages, dropped, final = build_fit_tex(
+            profile,
+            bullets,
+            eff,
+            jd_terms,
+            out,
+            gains,
+            max_pages=a.pages,
+            page=a.page,
+        )
+        tool = "pdflatex"
+
+    print(f"\nWrote {out}")
+    if pages is None:
+        hint = (
+            "Paste the .tex into Overleaf and check the page count there."
+            if a.format == "tex"
+            else "Open the file and check it fits."
+        )
+        print(f"Page count not measured ({tool} missing or failed). {hint}")
+    else:
+        print(f"Pages: {pages}")
+        if pages > a.pages:
+            print(
+                "Still over the limit and nothing left to drop. "
+                "Lower --lines or mark bullets unselectable."
+            )
+    if dropped:
+        print("Dropped to fit the page (lowest value first):", dropped)
+    if a.format == "docx":
+        missing = verify_text(out, final)
+        if missing:
+            print("WARNING: these bullets are not in the document text:", missing)
+
+
 def main():
     ap = argparse.ArgumentParser(description="resumeFit")
     ap.add_argument(
@@ -59,6 +127,17 @@ def main():
     )
     ap.add_argument(
         "--cpl", type=int, default=100, help="characters per line"
+    )
+    ap.add_argument(
+        "--format", default="tex", choices=["tex", "docx"], help="resume output format"
+    )
+    ap.add_argument(
+        "--profile", default="data/profile.json", help="profile JSON path"
+    )
+    ap.add_argument("--out", help="output path; defaults to a JD-specific file")
+    ap.add_argument("--pages", type=int, default=1, help="maximum output pages")
+    ap.add_argument(
+        "--page", default="A4", choices=["A4", "LETTER"], help="paper size"
     )
     args = ap.parse_args()
 
@@ -95,6 +174,15 @@ def main():
         )
         advice, left_out = advise_gaps(jd, result, selection)
         report(jd, result, selection, rewrites, advice, left_out)
+        print(
+            "Starting gains per bullet:",
+            dict(
+                sorted(
+                    selection.initial_gains.items(),
+                    key=lambda item: -item[1],
+                )
+            ),
+        )
         if previous is not None:
             print(
                 f"\nSelected-resume fit: {previous} -> "
@@ -111,6 +199,7 @@ def main():
             break
         if input("\nRe-run with the updated bank? [Y/n] ").strip().lower() == "n":
             break
+    make_resume(args, jd, bank, layout, selection, rewrites)
 
 
 if __name__ == "__main__":

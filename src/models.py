@@ -31,6 +31,7 @@ class Bullet(BaseModel):
     id: str
     section: Literal["experience", "project", "publication", "other"] = "experience"
     selectable: bool = True
+    weight: float = 1.0
     company: str
     role: str
     project: str | None = None

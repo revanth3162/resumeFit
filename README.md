@@ -23,6 +23,7 @@ The main workflow is `resumefit.py`. It analyzes one JD, reports the match, sele
 
 - Python 3.10 or newer
 - A Gemini API key
+- Optional for automatic page measurement: `pdflatex` for TeX output or LibreOffice for DOCX output
 
 Create and activate a virtual environment, then install dependencies:
 
@@ -99,12 +100,17 @@ The JD can be PDF, DOCX, TXT, or Markdown. The default bank path is `data/bullet
 --bank    Bullet-bank path (default: data/bullet_bank.json)
 --lines   Experience-section line budget (default: 15)
 --cpl     Approximate characters per line (default: 100)
+--format  Output format: tex or docx (default: tex)
+--profile Profile JSON path (default: data/profile.json)
+--out     Output path (default: output/resume_<job-title>.<format>)
+--pages   Maximum output pages (default: 1)
+--page    Paper size: A4 or LETTER (default: A4)
 ```
 
 For example:
 
 ```bash
-python resumefit.py --jd data/jds/backend-role.pdf --bank data/bullet_bank.json --lines 15 --cpl 100
+python resumefit.py --jd data/jds/backend-role.pdf --bank data/bullet_bank.json --lines 15 --cpl 100 --format tex
 ```
 
 The report includes the full-bank fit, estimated fit of the selected resume, selected bullet text, suggested rewrites, missing and weak requirements, and advice for addressing gaps. After the report, the interactive review asks whether a non-strong requirement is represented by existing work. You can:
@@ -115,6 +121,8 @@ The report includes the full-bank fit, estimated fit of the selected resume, sel
 - Accept, edit, or reject an AI proposal. Approved wording is stored as a variant; the original is never overwritten.
 
 Skills added to the inventory are treated as present in the Skills section, but do not count as demonstrated by an experience bullet. Pending notes are stored next to the bank in a `.pending.json` file so they can be revisited after a failed model call. Bank saves keep a `.bak` copy of the previous file.
+
+After the review, ResumeFit writes a resume from the selected and fixed bullets. TeX is the default output; rewrite suggestions are not applied unless approved and saved as variants. Install `pdflatex` or LibreOffice to measure page count and automatically drop the lowest-gain selected bullets when needed.
 
 ## Scoring and selection
 
