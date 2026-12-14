@@ -16,7 +16,7 @@ from .scoring import (
 
 class Layout(BaseModel):
     # Sections listed here compete for space; other sections are shown as is.
-    budgets: dict[str, int] = Field(default_factory=lambda: {"experience": 15})
+    budgets: dict[str, int] = Field(default_factory=lambda: {"experience": 18})
     max_bullets: dict[str, int] = Field(default_factory=dict)
     chars_per_line: int = 100
     max_lines_per_bullet: int = 3

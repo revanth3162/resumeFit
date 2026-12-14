@@ -1,0 +1,229 @@
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.bank import save_bank
+from src.latex import build_fit_tex
+from src.models import Bullet, BulletBank, JobDescription
+from src.rewrite import (
+    RewriteBatchOut,
+    RewriteItemOut,
+    RewrittenBullet,
+    rewrite_selection,
+)
+from src.scoring import MatchResult, _build_prompt
+from src.selection import SelectedBullet, Selection, bullet_lines
+from resumefit import collect_extra_context, report
+
+
+def make_bullet(bullet_id: str, text: str) -> Bullet:
+    return Bullet(
+        id=bullet_id,
+        company="Example",
+        role="Engineer",
+        text=text,
+    )
+
+
+class ResumeWorkflowTests(unittest.TestCase):
+    def test_saved_context_is_included_in_matching_prompt(self):
+        note = "Owned the migration to Kafka"
+        bank = BulletBank(
+            bullets=[
+                make_bullet(
+                    "b001",
+                    "Built a reliable payment workflow",
+                ).model_copy(update={"context_notes": [note]})
+            ]
+        )
+
+        prompt = _build_prompt(
+            JobDescription(title="Software Engineer"),
+            bank,
+        )
+
+        self.assertIn("user-confirmed context", prompt)
+        self.assertIn(note, prompt)
+
+    def test_report_shows_why_a_rewrite_was_not_applied(self):
+        reason = "kept original, rewrite failed checks: longer than 3 lines"
+        rewrite = RewrittenBullet(
+            id="b001",
+            original="Built a reliable payment workflow",
+            rewritten="Built a reliable payment workflow",
+            changed=False,
+            wording_used=[],
+            emphasized=[],
+            note=reason,
+        )
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            report(
+                SimpleNamespace(title="Software Engineer"),
+                SimpleNamespace(
+                    score=0,
+                    required_score=0,
+                    preferred_score=0,
+                    missing=[],
+                    weak=[],
+                ),
+                SimpleNamespace(projected_score=0, chosen=[]),
+                [rewrite],
+                [],
+                [],
+            )
+
+        self.assertIn(reason, output.getvalue())
+
+    def test_saving_bank_preserves_existing_backup(self):
+        bullet = make_bullet("b001", "Built a reliable payment workflow")
+        bank = BulletBank(bullets=[bullet])
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bank.json"
+            path.write_text("previous bank", encoding="utf-8")
+            backup = Path(str(path) + ".bak")
+            backup.write_text("user backup", encoding="utf-8")
+
+            save_bank(bank, str(path))
+
+            self.assertEqual(backup.read_text(encoding="utf-8"), "user backup")
+            rotated = list(Path(directory).glob("bank.json.bak.*"))
+            self.assertEqual(len(rotated), 1)
+            self.assertEqual(
+                rotated[0].read_text(encoding="utf-8"),
+                "previous bank",
+            )
+
+    def test_tex_fit_skips_overflow_and_tests_lower_ranked_candidate(self):
+        base = make_bullet("base", "Built the original service")
+        overflowing = make_bullet("overflow", "Added a large project")
+        fitting = make_bullet("fit", "Improved a separate service")
+        bank = BulletBank(bullets=[base, overflowing, fitting])
+        rendered_ids = []
+        attempts = []
+
+        def fake_build(_profile, bullets, _bank, _terms, _out, page):
+            ids = [bullet.id for bullet in bullets]
+            rendered_ids[:] = ids
+            attempts.append(tuple(ids))
+
+        def fake_count(_out):
+            return 2 if "overflow" in rendered_ids else 1
+
+        with (
+            patch("src.latex.build_tex", side_effect=fake_build),
+            patch("src.latex.count_pages_tex", side_effect=fake_count),
+        ):
+            pages, dropped, final = build_fit_tex(
+                None,
+                [base],
+                bank,
+                [],
+                "resume.tex",
+                {"base": 1.0},
+                max_pages=1,
+                candidates=[overflowing, fitting],
+            )
+
+        self.assertEqual(pages, 1)
+        self.assertEqual(dropped, [])
+        self.assertEqual([bullet.id for bullet in final], ["base", "fit"])
+        self.assertIn(("base", "overflow"), attempts)
+        self.assertIn(("base", "fit"), attempts)
+
+    def test_rewrite_compresses_added_context_into_three_lines(self):
+        text = "Built a reliable payment workflow"
+        bullet = make_bullet("b001", text)
+        bank = BulletBank(bullets=[bullet])
+        selection = Selection(
+            chosen=[
+                SelectedBullet(
+                    id="b001",
+                    section="experience",
+                    text=text,
+                    lines=1,
+                    covers=[],
+                    gain=1.0,
+                )
+            ],
+            fixed_ids=[],
+            lines_used={"experience": 1},
+            full_bank_score=0,
+            projected_score=0,
+            uncovered=[],
+            weak=[],
+            skipped_long=[],
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bank.json"
+            path.write_text(bank.model_dump_json(), encoding="utf-8")
+            notes = collect_extra_context(
+                selection,
+                bank,
+                bank,
+                str(path),
+                set(),
+                input_fn=lambda _prompt: "Owned the migration to Kafka",
+            )
+            saved = BulletBank.model_validate_json(
+                path.read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(notes, {"b001": "Owned the migration to Kafka"})
+        self.assertEqual(
+            saved.bullets[0].context_notes,
+            ["Owned the migration to Kafka"],
+        )
+
+        prompts = []
+        responses = [
+            text,
+            "Built a reliable payment workflow while leading the Kafka migration "
+            "and improving deployment safety across multiple teams and regions",
+            "Led the Kafka migration while improving the original payment workflow.",
+        ]
+
+        def fake_generate(prompt, _system, _schema, seed):
+            prompts.append(prompt)
+            return RewriteBatchOut(
+                items=[RewriteItemOut(id="b001", text=responses.pop(0))]
+            )
+
+        effective = bank.model_copy(deep=True)
+        result = MatchResult(
+            score=0,
+            required_score=0,
+            preferred_score=0,
+            matches=[],
+            missing=[],
+            weak=[],
+        )
+        with patch("src.rewrite.generate_structured", side_effect=fake_generate):
+            rewrites = rewrite_selection(
+                JobDescription(title="Software Engineer"),
+                result,
+                selection,
+                effective,
+                chars_per_line=40,
+                extra_context=notes,
+                rewrite_all_selected=True,
+            )
+
+        self.assertTrue(prompts)
+        self.assertIn("Owned the migration to Kafka", prompts[0])
+        self.assertIn("Line limit: 3 lines.", prompts[0])
+        self.assertIn("returned unchanged despite supplied context", prompts[1])
+        self.assertIn("longer than 3 lines", prompts[2])
+        self.assertTrue(rewrites[0].changed)
+        self.assertLessEqual(bullet_lines(rewrites[0].rewritten, 40), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

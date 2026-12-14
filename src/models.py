@@ -39,6 +39,7 @@ class Bullet(BaseModel):
     skills: list[str] = Field(default_factory=list)
     metrics: list[str] = Field(default_factory=list)
     confirmations: list[Confirmation] = Field(default_factory=list)
+    context_notes: list[str] = Field(default_factory=list)
     variants: list[Variant] = Field(default_factory=list)
 
     @field_validator("skills")

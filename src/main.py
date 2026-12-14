@@ -66,6 +66,7 @@ def run_jd(jd_path: Path, bank: BulletBank) -> None:
             bank,
             confirmed=(),
             chars_per_line=layout.chars_per_line,
+            max_lines_per_bullet=layout.max_lines_per_bullet,
         )
     print("\nREWRITES")
     for rewrite in rewrites:

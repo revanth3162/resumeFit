@@ -6,6 +6,7 @@ import unicodedata
 from pathlib import Path
 
 from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 from .document import (
     SECTION_ORDER,
@@ -76,8 +77,11 @@ def _preamble(page: str, pt: int) -> str:
             r"\usepackage{enumitem}",
             r"\usepackage{titlesec}",
             r"\usepackage[hidelinks]{hyperref}",
+            r"\usepackage{iftex}",
+            r"\ifPDFTeX",
             r"\input{glyphtounicode}",
             r"\pdfgentounicode=1",
+            r"\fi",
             r"\pagestyle{empty}",
             r"\setlength{\parindent}{0pt}",
             r"\setlength{\parskip}{0pt}",
@@ -202,13 +206,29 @@ def build_tex(
     output.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _tex_compiler() -> tuple[str, str] | None:
+    tectonic = shutil.which("tectonic")
+    if not tectonic:
+        local_tectonic = Path.home() / ".local" / "bin" / "tectonic"
+        if local_tectonic.is_file():
+            tectonic = str(local_tectonic)
+    if tectonic:
+        return "tectonic", tectonic
+    pdflatex = shutil.which("pdflatex")
+    if pdflatex:
+        return "pdflatex", pdflatex
+    return None
+
+
 def count_pages_tex(tex_path: str) -> int | None:
-    executable = shutil.which("pdflatex")
-    if not executable:
+    compiler = _tex_compiler()
+    if compiler is None:
+        print("  page count unavailable: install Tectonic or pdflatex")
         return None
+    engine, executable = compiler
     try:
         with tempfile.TemporaryDirectory() as directory:
-            subprocess.run(
+            command = (
                 [
                     executable,
                     "-interaction=nonstopmode",
@@ -216,15 +236,37 @@ def count_pages_tex(tex_path: str) -> int | None:
                     "-output-directory",
                     directory,
                     tex_path,
-                ],
+                ]
+                if engine == "pdflatex"
+                else [
+                    executable,
+                    "--untrusted",
+                    "--outdir",
+                    directory,
+                    tex_path,
+                ]
+            )
+            subprocess.run(
+                command,
                 check=True,
                 capture_output=True,
-                timeout=120,
+                timeout=180,
             )
             pdf_path = Path(directory) / (Path(tex_path).stem + ".pdf")
             return len(PdfReader(str(pdf_path)).pages)
-    except Exception as error:
-        print(f"  could not measure pages ({type(error).__name__})")
+    except subprocess.CalledProcessError as error:
+        output = error.stderr or error.stdout or b""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        diagnostic = next(
+            (line.strip() for line in reversed(output.splitlines()) if line.strip()),
+            "",
+        )
+        suffix = f": {diagnostic[-300:]}" if diagnostic else ""
+        print(f"  {engine} compilation failed{suffix}")
+        return None
+    except (OSError, subprocess.SubprocessError, PdfReadError) as error:
+        print(f"  could not measure pages ({type(error).__name__}: {error})")
         return None
 
 
@@ -238,14 +280,20 @@ def build_fit_tex(
     locked=(),
     max_pages: int = 1,
     page: str = "A4",
+    candidates: list[Bullet] | None = None,
+    max_bullets: dict[str, int] | None = None,
 ):
-    """Build and measure the resume, removing the lowest-gain bullet until it fits."""
+    """Measure the resume, then add priority bullets that still fit."""
     current, dropped = list(bullets), []
-    while True:
-        build_tex(profile, current, bank, jd_terms, out, page=page)
-        pages = count_pages_tex(out)
-        if pages is None or pages <= max_pages:
-            return pages, dropped, current
+
+    def measure(items: list[Bullet]) -> int | None:
+        build_tex(profile, items, bank, jd_terms, out, page=page)
+        return count_pages_tex(out)
+
+    pages = measure(current)
+    if pages is None:
+        return None, dropped, current
+    while pages > max_pages:
         removable = [
             bullet
             for bullet in current
@@ -259,3 +307,34 @@ def build_fit_tex(
         )
         current.remove(victim)
         dropped.append(victim.id)
+        pages = measure(current)
+        if pages is None:
+            return None, dropped, current
+
+    counts: dict[str, int] = {}
+    for bullet in current:
+        counts[bullet.section] = counts.get(bullet.section, 0) + 1
+    included = {bullet.id for bullet in current}
+    for candidate in candidates or []:
+        if candidate.id in included:
+            continue
+        cap = (max_bullets or {}).get(candidate.section)
+        if cap is not None and counts.get(candidate.section, 0) >= cap:
+            continue
+        trial = [*current, candidate]
+        trial_pages = measure(trial)
+        if trial_pages is None:
+            build_tex(profile, current, bank, jd_terms, out, page=page)
+            return None, dropped, current
+        if trial_pages <= max_pages:
+            current = trial
+            included.add(candidate.id)
+            counts[candidate.section] = counts.get(candidate.section, 0) + 1
+        else:
+            print(
+                f"  skipped [{candidate.id}]: it would exceed the "
+                f"{max_pages}-page limit"
+            )
+
+    pages = measure(current)
+    return pages, dropped, current

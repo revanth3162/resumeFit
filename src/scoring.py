@@ -37,6 +37,7 @@ SYSTEM = (
     "You judge how well a candidate's experience bullets cover each job requirement. "
     "Return exactly one entry per requirement given, in the same words. "
     "Judge only from the bullets provided. Never assume skills the bullets do not show. "
+    "User-confirmed context attached to a bullet is evidence for that bullet and may support its coverage. "
     "A skill that appears only in the skills section, with no bullet demonstrating it, is at most partial; cite the id 'skills' for it. "
     "strong requires a bullet or the skills section that explicitly names the technology or a direct synonym. "
     "Related or adjacent experience is partial, never strong. "
@@ -49,11 +50,26 @@ SYSTEM = (
 
 
 def _build_prompt(jd: JobDescription, bank: BulletBank) -> str:
-    bullets = "\n".join(
-        f"[{bullet.id}] {bullet.text} | skills: {', '.join(bullet.skills)} "
-        f"| metrics: {', '.join(bullet.metrics)}"
-        for bullet in bank.bullets
-    )
+    bullet_lines = []
+    for bullet in bank.bullets:
+        context = [
+            f"{confirmation.skill}: {confirmation.detail.strip()}"
+            for confirmation in bullet.confirmations
+            if confirmation.detail.strip()
+        ]
+        context.extend(
+            note.strip() for note in bullet.context_notes if note.strip()
+        )
+        context_text = (
+            f" | user-confirmed context: {'; '.join(dict.fromkeys(context))}"
+            if context
+            else ""
+        )
+        bullet_lines.append(
+            f"[{bullet.id}] {bullet.text} | skills: {', '.join(bullet.skills)} "
+            f"| metrics: {', '.join(bullet.metrics)}{context_text}"
+        )
+    bullets = "\n".join(bullet_lines)
     requirements = "\n".join(
         f"- required: {skill}" for skill in jd.required_skills
     )
@@ -147,7 +163,6 @@ def match(jd: JobDescription, bank: BulletBank, runs: int = 3) -> MatchResult:
                 SYSTEM,
                 MatchAnalysis,
                 seed=i + 1,
-                temperature=0.3,
             )
             _enforce_evidence(analysis, bank)
             return analysis

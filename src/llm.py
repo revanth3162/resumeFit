@@ -22,7 +22,7 @@ from .stats import bump
 T = TypeVar("T", bound=BaseModel)
 
 client = Anthropic(
-    api_key=settings.anthropic_api_key,
+    api_key=settings.anthropic_api_key.get_secret_value(),
     timeout=120.0,
     max_retries=0,
 )
@@ -33,7 +33,6 @@ def _call(
     system: str,
     schema: type[T],
     seed: int,
-    temperature: float,
 ) -> str:
     models = tuple(
         dict.fromkeys((settings.claude_model, settings.claude_fallback_model))
@@ -56,7 +55,6 @@ def _call(
                     system=run_system,
                     messages=[{"role": "user", "content": prompt}],
                     output_format=schema,
-                    extra_body={"temperature": temperature},
                 )
                 if response.parsed_output is None:
                     raise RuntimeError(
@@ -92,7 +90,6 @@ def generate_structured(
     schema: type[T],
     retries: int = 1,
     seed: int = 0,
-    temperature: float = 0.0,
     use_cache: bool = True,
 ) -> T:
     if retries < 0:
@@ -108,7 +105,6 @@ def generate_structured(
                 system,
                 prompt,
                 seed,
-                temperature,
             ]
         ).encode()
     ).hexdigest()[:24]
@@ -121,7 +117,7 @@ def generate_structured(
 
     for attempt in range(retries + 1):
         try:
-            text = _call(prompt, system, schema, seed, temperature)
+            text = _call(prompt, system, schema, seed)
             output = schema.model_validate_json(text)
             if use_cache:
                 path.parent.mkdir(parents=True, exist_ok=True)

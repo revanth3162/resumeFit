@@ -296,7 +296,6 @@ def propose_batch(
             SYSTEM,
             BatchOut,
             seed=1,
-            temperature=0.2,
         )
         returned = {
             item.id: " ".join(item.text.split()) for item in output.items

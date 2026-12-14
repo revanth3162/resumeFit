@@ -2,7 +2,7 @@
 
 ResumeFit compares a candidate's evidence-based experience with a job description (JD), estimates how well the evidence fits within a resume layout, and suggests safe wording improvements. It uses Anthropic's Claude API for JD extraction and evidence matching; layout selection and saved-variant selection are deterministic.
 
-The main workflow is `resumefit.py`. It analyzes one JD, reports the match, selects bullets for a line budget, suggests rewrites, and lets you confirm missing or weak requirements without inventing resume experience.
+The main workflow is `resumefit.py`. It analyzes one JD, reports the match, selects bullets for an estimated line budget, interactively collects additional experience context, suggests rewrites, and verifies the final TeX page count by compiling it.
 
 ## Features
 
@@ -11,8 +11,10 @@ The main workflow is `resumefit.py`. It analyzes one JD, reports the match, sele
 - Runs three independent matching votes and merges their coverage decisions using the median level.
 - Scores required requirements twice as heavily as preferred ones. Strong, partial, and none coverage count as 1, 0.5, and 0 respectively.
 - Selects the best-supported bullets within the configured experience-section line budget. Other selectable sections are fixed on the resume; the Skills inventory is considered present regardless of bullet selection.
+- For TeX output, compiles the draft and adds remaining bullets in priority order while they fit. An overflowing bullet is skipped while lower-ranked candidates are tested; the final file keeps the last fitting set.
 - Reports the full-bank score and estimated score of the selected resume, along with missing, weak, and left-out requirements.
-- Suggests constrained rewrites for selected bullets with partial coverage. Suggestions may only rephrase facts already in the bullet, preserve its numbers and technology terms, and are not saved.
+- Asks about additional context or work for each selected experience bullet. New notes are saved to the bullet bank, included in JD evidence matching, and can support a concise rewrite.
+- Suggests constrained rewrites for selected bullets to improve grammar, clarity, or technical precision. Suggestions may only rephrase facts already in the bullet or saved user context, preserve original numbers and technology terms, and stay within that bullet's current line budget (at most three lines).
 - Offers an interactive review for weak or missing requirements. You choose a likely bullet, record how you used the skill, and can request AI wording, enter your own wording, add the skill to the Skills inventory, or skip.
 - Checks proposed and user-edited wording against the original bullet and your note. The checks flag unsupported technology-like terms and numbers, dropped original technology terms or numbers, missing confirmed skills, and variants over the line limit. Review proposals yourself; automated checks cannot establish whether a claim is true. Nothing is saved as a variant until you approve it.
 - Saves approved versions alongside the original bullet. For each later JD, plain code picks the version containing the most JD requirement terms (required terms count twice); ties prefer shorter text. Variants exceeding the bullet line limit are ignored.
@@ -23,7 +25,7 @@ The main workflow is `resumefit.py`. It analyzes one JD, reports the match, sele
 
 - Python 3.10 or newer
 - An Anthropic API key
-- Optional for automatic page measurement: `pdflatex` for TeX output or LibreOffice for DOCX output
+- Tectonic or `pdflatex` for compiled TeX page measurement; LibreOffice for DOCX page measurement
 
 Create and activate a virtual environment, then install dependencies:
 
@@ -78,11 +80,12 @@ Each bullet has a unique ID and retains its original text. A typical entry is:
   "skills": ["Python", "REST APIs"],
   "metrics": ["30% faster"],
   "confirmations": [],
+  "context_notes": [],
   "variants": []
 }
 ```
 
-`confirmations` records skills you have confirmed using and your notes about that work. `variants` stores approved wording alternatives with their origin and date. Both fields default to empty lists, so older bank files continue to load. Keep the bank truthful: only confirm work you could explain in an interview.
+`confirmations` records skills you have confirmed using and your notes about that work. `context_notes` stores additional work details entered during an interactive run. `variants` stores approved wording alternatives with their origin and date. These fields default to empty lists, so older bank files continue to load. Keep the bank truthful: only confirm work you could explain in an interview.
 
 ## Analyze a job description
 
@@ -98,7 +101,7 @@ The JD can be PDF, DOCX, TXT, or Markdown. The default bank path is `data/bullet
 --jd      Job description file (required)
 --resume  Resume file; used to build the bank only when it does not exist
 --bank    Bullet-bank path (default: data/bullet_bank.json)
---lines   Experience-section line budget (default: 15)
+--lines   Experience-section line budget (default: 18)
 --cpl     Approximate characters per line (default: 100)
 --format  Output format: tex or docx (default: tex)
 --profile Profile JSON path (default: data/profile.json)
@@ -110,10 +113,10 @@ The JD can be PDF, DOCX, TXT, or Markdown. The default bank path is `data/bullet
 For example:
 
 ```bash
-python resumefit.py --jd data/jds/backend-role.pdf --bank data/bullet_bank.json --lines 15 --cpl 100 --format tex
+python resumefit.py --jd data/jds/backend-role.pdf --bank data/bullet_bank.json --lines 18 --cpl 100 --format tex
 ```
 
-The report includes the full-bank fit, estimated fit of the selected resume, selected bullet text, suggested rewrites, missing and weak requirements, and advice for addressing gaps. After the report, the interactive review asks whether a non-strong requirement is represented by existing work. You can:
+The report includes the full-bank fit, estimated fit of the initial selection, selected bullet text, suggested rewrites (including reasons a rewrite was left unchanged), missing and weak requirements, and advice for addressing gaps. Before rewriting, ResumeFit asks for additional context for each selected bullet, then re-runs JD matching and selection with the saved context. The model may use only the selected wording, saved confirmations, and your context notes. Each rewrite can synthesize the original and context into up to three lines; if a draft exceeds that limit, ResumeFit asks the model to compress it before offering it for approval. ResumeFit asks whether to save each changed rewrite as a variant and use it in the current resume. The interactive gap review then asks whether a non-strong requirement is represented by existing work. You can:
 
 - Choose a likely bullet (or list all selectable bullets).
 - Add a note explaining how you used the skill.
@@ -122,7 +125,7 @@ The report includes the full-bank fit, estimated fit of the selected resume, sel
 
 Skills added to the inventory are treated as present in the Skills section, but do not count as demonstrated by an experience bullet. Pending notes are stored next to the bank in a `.pending.json` file so they can be revisited after a failed model call. Bank saves keep a `.bak` copy of the previous file.
 
-After the review, ResumeFit writes a resume from the selected and fixed bullets. TeX is the default output; rewrite suggestions are not applied unless approved and saved as variants. Install `pdflatex` or LibreOffice to measure page count and automatically drop the lowest-gain selected bullets when needed.
+After the review, ResumeFit writes a resume from the selected and fixed bullets. For TeX output, Tectonic (preferred) or `pdflatex` compiles the draft; remaining candidates are tested one at a time, keeping only additions within `--pages`. Candidates that overflow are skipped while lower-ranked bullets are tested. If no TeX compiler is installed or compilation fails, ResumeFit reports that page count was not measured and does not claim that the output fits. DOCX output can be measured with LibreOffice.
 
 ## Scoring and selection
 

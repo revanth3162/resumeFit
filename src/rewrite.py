@@ -29,15 +29,20 @@ class RewrittenBullet(BaseModel):
 
 
 SYSTEM = (
-    "You lightly edit resume bullets for a specific job. Rewrite each supplied bullet "
+    "You rewrite resume bullets for a specific job. Synthesize the original bullet and its "
+    "user-confirmed context into one concise, relevant bullet. Rewrite each supplied bullet "
     "independently and return one item per supplied id, preserving each id exactly. You may "
-    "only rephrase and reorder facts already in that bullet. Keep every number exactly as is; "
-    "never add a technology, tool, employer, team size, number or outcome that is not in the "
-    "original; for 'terms you may use' you may adopt that exact wording where natural; for "
-    "'topics to lead with' use only words already in the original and put that part first; "
-    "start with a strong past-tense verb; no first person; never make a bullet longer than "
-    "its original. Put each rewritten bullet in its item's 'text' field. If no improvement "
-    "is possible, return that bullet unchanged."
+    "use only facts from that bullet or its supplied user-confirmed context. Preserve every "
+    "number in the original; add a number, technology, tool, employer, team size, or outcome "
+    "only when it appears in the supplied user-confirmed context. For 'terms you may use' "
+    "you may adopt that exact wording where natural; for 'topics to lead with' use only words "
+    "already in the original and put that part first. Start with a strong past-tense verb; "
+    "no first person. Improve grammar, clarity, and technical precision where the facts support it. "
+    "When the supplied context adds relevant work, explicitly incorporate its most valuable "
+    "supported detail; combine the original and context, compressing or replacing less relevant "
+    "wording as needed to meet the line limit. Do not ignore relevant context. Do not invent facts "
+    "or contradict the original. Avoid merely cosmetic edits. Put each rewritten bullet in its "
+    "item's 'text' field. If no meaningful improvement is possible, return that bullet unchanged."
 )
 
 NUM = re.compile(r"\d+(?:[.,]\d+)?")
@@ -70,8 +75,12 @@ def check(
     new: str,
     allowed: list[str],
     chars_per_line: int,
+    *,
+    allowed_numbers: set[str] | None = None,
+    max_lines: int | None = None,
 ) -> list[str]:
     issues = []
+    allowed_numbers = allowed_numbers or set()
     vocab = set()
     for text in [original.text, *original.skills, *allowed]:
         vocab |= {_norm(token) for token in _tokens(text)}
@@ -81,7 +90,7 @@ def check(
             issues.append(f"new term '{token}'")
 
     new_nums, old_nums = set(NUM.findall(new)), set(NUM.findall(original.text))
-    for number in sorted(new_nums - old_nums):
+    for number in sorted(new_nums - old_nums - allowed_numbers):
         issues.append(f"new number '{number}'")
     for number in sorted(old_nums - new_nums):
         issues.append(f"dropped number '{number}'")
@@ -91,31 +100,39 @@ def check(
         if _tech_like(token, i == 0) and _norm(token) not in kept:
             issues.append(f"dropped '{token}' from the original")
 
-    if bullet_lines(new, chars_per_line) > bullet_lines(
-        original.text, chars_per_line
-    ):
-        issues.append("longer than the original")
+    if max_lines is None:
+        if bullet_lines(new, chars_per_line) > bullet_lines(
+            original.text, chars_per_line
+        ):
+            issues.append("longer than the original")
+    elif bullet_lines(new, chars_per_line) > max_lines:
+        issues.append(f"longer than {max_lines} lines")
     return issues
 
 
 def _batch_prompt(
     jd_title: str,
-    candidates: list[tuple[Bullet, list[str], list[str]]],
+    candidates: list[tuple[Bullet, list[str], list[str], list[str]]],
     confirmed: tuple[str, ...],
+    line_budgets: dict[str, int],
     rejected: dict[str, str] | None = None,
 ) -> str:
     sections = []
-    for bullet, strong, partial in candidates:
+    for bullet, strong, partial, context in candidates:
+        context_lines = "\n".join(f"  - {item}" for item in context) or "  - none"
         section = (
             f"[{bullet.id}]\n"
             f"Original bullet: {bullet.text}\n"
+            f"Line limit: {line_budgets[bullet.id]} lines.\n"
             f"Terms you may use: {', '.join(strong + list(confirmed)) or 'none'}\n"
-            f"Topics to lead with: {', '.join(partial) or 'none'}"
+            f"Topics to lead with: {', '.join(partial) or 'none'}\n"
+            f"User-confirmed context:\n{context_lines}"
         )
         if rejected and bullet.id in rejected:
             section += (
-                f"\nYour previous rewrite was rejected: {rejected[bullet.id]}. "
-                "Fix it while preserving the original facts."
+                f"\nYour previous rewrite failed checks: {rejected[bullet.id]}. "
+                "Rewrite it more concisely, include the most relevant supplied context, "
+                "and comply with the line limit."
             )
         sections.append(section)
     return (
@@ -126,10 +143,11 @@ def _batch_prompt(
 
 
 def _evaluate_batch(
-    candidates: list[tuple[Bullet, list[str], list[str]]],
+    candidates: list[tuple[Bullet, list[str], list[str], list[str]]],
     output: RewriteBatchOut,
     confirmed: tuple[str, ...],
     chars_per_line: int,
+    line_budgets: dict[str, int],
 ) -> tuple[dict[str, RewrittenBullet], dict[str, str]]:
     returned: dict[str, list[str]] = {}
     for item in output.items:
@@ -137,7 +155,7 @@ def _evaluate_batch(
 
     completed: dict[str, RewrittenBullet] = {}
     rejected: dict[str, str] = {}
-    for bullet, strong, partial in candidates:
+    for bullet, strong, partial, context in candidates:
         candidates_for_id = returned.get(bullet.id, [])
         if len(candidates_for_id) != 1:
             rejected[bullet.id] = (
@@ -151,14 +169,23 @@ def _evaluate_batch(
         issues = check(
             bullet,
             rewritten,
-            strong + list(confirmed),
+            strong + list(confirmed) + context,
             chars_per_line,
+            allowed_numbers={
+                number for item in context for number in NUM.findall(item)
+            },
+            max_lines=line_budgets[bullet.id],
         )
         if issues:
             rejected[bullet.id] = "; ".join(issues)
             continue
 
         changed = _norm(rewritten) != _norm(bullet.text) and rewritten != bullet.text
+        if not changed and context:
+            rejected[bullet.id] = (
+                "returned unchanged despite supplied context"
+            )
+            continue
         completed[bullet.id] = RewrittenBullet(
             id=bullet.id,
             original=bullet.text,
@@ -178,6 +205,9 @@ def rewrite_selection(
     bank: BulletBank,
     confirmed: tuple[str, ...] = (),
     chars_per_line: int = 100,
+    max_lines_per_bullet: int = 3,
+    extra_context: dict[str, str] | None = None,
+    rewrite_all_selected: bool = False,
 ) -> list[RewrittenBullet]:
     by_id = {bullet.id: bullet for bullet in bank.bullets}
     candidates = []
@@ -195,8 +225,33 @@ def rewrite_selection(
         partial = [
             match.requirement for match in cited if match.coverage == "partial"
         ]
-        if partial:
-            candidates.append((bullet, strong, partial))
+        context = list(
+            dict.fromkeys(
+                [
+                    *(
+                        f"{confirmation.skill}: {confirmation.detail.strip()}"
+                        for confirmation in bullet.confirmations
+                        if confirmation.detail.strip()
+                    ),
+                    *(
+                        note.strip()
+                        for note in bullet.context_notes
+                        if note.strip()
+                    ),
+                    *(
+                        [extra_context[bullet.id].strip()]
+                        if extra_context
+                        and extra_context.get(bullet.id, "").strip()
+                        else []
+                    ),
+                ]
+            )
+        )
+        has_user_edit = any(
+            variant.origin == "user_edit" for variant in bullet.variants
+        )
+        if rewrite_all_selected or partial or context or has_user_edit:
+            candidates.append((bullet, strong, partial, context))
         else:
             unchanged[bullet.id] = RewrittenBullet(
                 id=bullet.id,
@@ -208,63 +263,75 @@ def rewrite_selection(
                 note="nothing to improve, unchanged",
             )
 
+    line_budgets = {
+        bullet.id: max_lines_per_bullet
+        for bullet, _, _, _ in candidates
+    }
+
     completed = unchanged.copy()
     if candidates:
-        prompt = _batch_prompt(jd.title, candidates, confirmed)
+        prompt = _batch_prompt(
+            jd.title, candidates, confirmed, line_budgets
+        )
         output = generate_structured(
             prompt,
             SYSTEM,
             RewriteBatchOut,
             seed=1,
-            temperature=0.2,
         )
         batch_completed, rejected = _evaluate_batch(
             candidates,
             output,
             confirmed,
             chars_per_line,
+            line_budgets,
         )
         completed.update(batch_completed)
-        if rejected:
+        remaining = rejected
+        for _attempt in range(2):
+            if not remaining:
+                break
             retry_candidates = [
                 candidate
                 for candidate in candidates
-                if candidate[0].id in rejected
+                if candidate[0].id in remaining
             ]
             retry_prompt = _batch_prompt(
                 jd.title,
                 retry_candidates,
                 confirmed,
-                rejected,
+                line_budgets,
+                remaining,
             )
             retry_output = generate_structured(
                 retry_prompt,
                 SYSTEM,
                 RewriteBatchOut,
                 seed=1,
-                temperature=0.2,
             )
             retry_completed, retry_rejected = _evaluate_batch(
                 retry_candidates,
                 retry_output,
                 confirmed,
                 chars_per_line,
+                line_budgets,
             )
             completed.update(retry_completed)
-            for bullet, _, _ in retry_candidates:
-                if bullet.id in retry_rejected:
-                    completed[bullet.id] = RewrittenBullet(
-                        id=bullet.id,
-                        original=bullet.text,
-                        rewritten=bullet.text,
-                        changed=False,
-                        wording_used=[],
-                        emphasized=[],
-                        note=(
-                            "kept original, rewrite failed checks: "
-                            + retry_rejected[bullet.id]
-                        ),
-                    )
+            remaining = retry_rejected
+        for bullet, _, _, _ in candidates:
+            if bullet.id in remaining:
+                completed[bullet.id] = RewrittenBullet(
+                    id=bullet.id,
+                    original=bullet.text,
+                    rewritten=bullet.text,
+                    changed=False,
+                    wording_used=[],
+                    emphasized=[],
+                    note=(
+                        "kept original, rewrite failed checks: "
+                        + remaining[bullet.id]
+                    ),
+                )
 
     return [completed[chosen.id] for chosen in sel.chosen]
 

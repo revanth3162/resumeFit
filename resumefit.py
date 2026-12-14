@@ -1,6 +1,7 @@
 import argparse
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 from src.bank import load_bank, save_bank
@@ -9,6 +10,7 @@ from src.document import build_fit, verify_text
 from src.extract import extract_jd
 from src.ingest import ingest_resume
 from src.latex import build_fit_tex
+from src.models import Variant
 from src.parse import read_resume_text
 from src.profile import load_profile
 from src.rewrite import advise_gaps, rewrite_selection
@@ -28,14 +30,16 @@ def report(jd, result, sel, rewrites, advice, left_out):
     for i, bullet in enumerate(sel.chosen, 1):
         print(f"{i}. [{bullet.id}] {bullet.text}")
     print("\nSUGGESTED REWRITES")
-    shown = [rewrite for rewrite in rewrites if rewrite.changed]
-    for rewrite in shown:
-        print(
-            f"[{rewrite.id}]\n  before: {rewrite.original}\n"
-            f"  after:  {rewrite.rewritten}"
-        )
-    if not shown:
+    if not rewrites:
         print("  none")
+    for rewrite in rewrites:
+        if rewrite.changed:
+            print(
+                f"[{rewrite.id}]\n  before: {rewrite.original}\n"
+                f"  after:  {rewrite.rewritten}"
+            )
+        else:
+            print(f"[{rewrite.id}] unchanged: {rewrite.note}")
     print("\nMISSING:", result.missing)
     print("WEAK (evidence exists, wording could be stronger):", result.weak)
     print("\nWHAT TO DO ABOUT THE GAPS")
@@ -45,7 +49,102 @@ def report(jd, result, sel, rewrites, advice, left_out):
         print("\nIn your bank but did not fit on the page:", left_out)
 
 
-def make_resume(a, jd, bank, layout, sel, rewrites) -> None:
+def review_rewrites(bank, path: str, rewrites) -> tuple[dict[str, str], bool]:
+    by_id = {bullet.id: bullet for bullet in bank.bullets}
+    approved: dict[str, str] = {}
+    bank_changed = False
+
+    for rewrite in rewrites:
+        if not rewrite.changed:
+            continue
+
+        print(
+            f"\n[{rewrite.id}] suggested rewrite\n"
+            f"  before: {rewrite.original}\n"
+            f"  after:  {rewrite.rewritten}"
+        )
+        try:
+            choice = input(
+                "  Save as a variant and use it in this resume? [y/N] "
+            ).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            print("\nRewrite review stopped.")
+            break
+
+        if choice not in {"y", "yes"}:
+            continue
+
+        bullet = by_id.get(rewrite.id)
+        if bullet is None:
+            raise ValueError(f"Rewrite refers to unknown bullet id: {rewrite.id}")
+
+        if not any(variant.text == rewrite.rewritten for variant in bullet.variants):
+            skills = dict.fromkeys(rewrite.wording_used + rewrite.emphasized)
+            bullet.variants.append(
+                Variant(
+                    text=rewrite.rewritten,
+                    origin="rewrite",
+                    skill=", ".join(skills) or None,
+                    added=date.today().isoformat(),
+                )
+            )
+            bank_changed = True
+        approved[rewrite.id] = rewrite.rewritten
+        print("  saved; this wording will be used in the resume")
+
+    if bank_changed:
+        save_bank(bank, path)
+    return approved, bank_changed
+
+
+def collect_extra_context(
+    sel,
+    effective,
+    bank,
+    path: str,
+    asked: set[str],
+    input_fn=None,
+) -> dict[str, str]:
+    if input_fn is None:
+        input_fn = input
+    effective_by_id = {bullet.id: bullet for bullet in effective.bullets}
+    bank_by_id = {bullet.id: bullet for bullet in bank.bullets}
+    extra_context: dict[str, str] = {}
+    bank_changed = False
+
+    for selected in sel.chosen:
+        if selected.id in asked:
+            continue
+        asked.add(selected.id)
+        bullet = effective_by_id.get(selected.id)
+        stored = bank_by_id.get(selected.id)
+        if bullet is None or stored is None:
+            raise ValueError(f"Selected bullet id not found in bank: {selected.id}")
+
+        print(f"\n[{bullet.id}] {bullet.text}")
+        try:
+            note = input_fn(
+                "  Any additional context or work completed? "
+                "(leave blank if none) "
+            ).strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\nContext entry stopped.")
+            break
+        if not note or note.lower() in {"n", "no", "none", "nothing", "n/a"}:
+            continue
+
+        extra_context[bullet.id] = note
+        if note not in stored.context_notes:
+            stored.context_notes.append(note)
+            bank_changed = True
+
+    if bank_changed:
+        save_bank(bank, path)
+        print("Saved the new context to the bullet bank.")
+    return extra_context
+
+
+def make_resume(a, jd, bank, layout, sel, approved_rewrites) -> None:
     profile = load_profile(a.profile)
     eff = effective_bank(bank, jd, a.cpl, layout.max_lines_per_bullet)
     by_id = {bullet.id: bullet for bullet in eff.bullets}
@@ -53,12 +152,38 @@ def make_resume(a, jd, bank, layout, sel, rewrites) -> None:
     ids = [chosen.id for chosen in sel.chosen] + [
         bullet.id for bullet in eff.bullets if bullet.id in fixed
     ]
-    bullets = [by_id[bullet_id] for bullet_id in ids]
-    gains = {chosen.id: chosen.gain for chosen in sel.chosen}
+    bullets = [
+        by_id[bullet_id].model_copy(
+            update={
+                "text": approved_rewrites.get(
+                    bullet_id, by_id[bullet_id].text
+                )
+            }
+        )
+        for bullet_id in ids
+    ]
+    gains = dict(sel.initial_gains)
+    gains.update({chosen.id: chosen.gain for chosen in sel.chosen})
+    selected_ids = set(ids)
+    bank_order = {bullet.id: index for index, bullet in enumerate(eff.bullets)}
+    candidate_ids = sorted(
+        (
+            bullet_id
+            for bullet_id in sel.initial_gains
+            if bullet_id not in selected_ids
+            and bullet_id in by_id
+            and by_id[bullet_id].section in layout.budgets
+        ),
+        key=lambda bullet_id: (
+            -sel.initial_gains[bullet_id],
+            bank_order.get(bullet_id, 10**9),
+        ),
+    )
+    candidates = [by_id[bullet_id] for bullet_id in candidate_ids]
     jd_terms = [*jd.required_skills, *jd.preferred_skills]
     slug = re.sub(r"[^a-z0-9]+", "-", jd.title.lower()).strip("-")[:40] or "resume"
 
-    # Rewrite suggestions are review-only; only saved variants are rendered.
+    # Only approved rewrites, saved as variants, are applied.
     if a.format == "docx":
         out = a.out or f"output/resume_{slug}.docx"
         pages, dropped, final = build_fit(
@@ -83,10 +208,15 @@ def make_resume(a, jd, bank, layout, sel, rewrites) -> None:
             gains,
             max_pages=a.pages,
             page=a.page,
+            candidates=candidates,
+            max_bullets=layout.max_bullets,
         )
-        tool = "pdflatex"
+        tool = "Tectonic or pdflatex"
 
     print(f"\nWrote {out}")
+    added = [bullet.id for bullet in final if bullet.id not in selected_ids]
+    if added:
+        print("Added to use available page space:", added)
     if pages is None:
         hint = (
             "Paste the .tex into Overleaf and check the page count there."
@@ -122,8 +252,8 @@ def main():
     ap.add_argument(
         "--lines",
         type=int,
-        default=15,
-        help="line budget for the experience section",
+        default=18,
+        help="line budget for the experience section (default: 18)",
     )
     ap.add_argument(
         "--cpl", type=int, default=100, help="characters per line"
@@ -159,18 +289,37 @@ def main():
     jd = extract_jd(read_resume_text(args.jd))
     layout = Layout(budgets={"experience": args.lines}, chars_per_line=args.cpl)
     previous = None
+    approved_rewrites: dict[str, str] = {}
+    asked_context: set[str] = set()
     while True:
-        effective = effective_bank(
-            bank, jd, args.cpl, layout.max_lines_per_bullet
-        )
-        result = match(jd, effective)
-        selection = select_bullets(result, effective, layout)
+        extra_context: dict[str, str] = {}
+        while True:
+            effective = effective_bank(
+                bank, jd, args.cpl, layout.max_lines_per_bullet
+            )
+            result = match(jd, effective)
+            selection = select_bullets(result, effective, layout)
+            new_context = collect_extra_context(
+                selection,
+                effective,
+                bank,
+                str(bank_path),
+                asked_context,
+            )
+            extra_context.update(new_context)
+            if not new_context:
+                break
+            print("\nRechecking the JD fit with the added context.")
+
         rewrites = rewrite_selection(
             jd,
             result,
             selection,
             effective,
             chars_per_line=args.cpl,
+            max_lines_per_bullet=layout.max_lines_per_bullet,
+            extra_context=extra_context,
+            rewrite_all_selected=True,
         )
         advice, left_out = advise_gaps(jd, result, selection)
         report(jd, result, selection, rewrites, advice, left_out)
@@ -189,17 +338,22 @@ def main():
                 f"{selection.projected_score}"
             )
         previous = selection.projected_score
-        if not review_gaps(
+        approved, rewrites_changed = review_rewrites(
+            bank, str(bank_path), rewrites
+        )
+        approved_rewrites.update(approved)
+        gaps_changed = review_gaps(
             bank,
             str(bank_path),
             result,
             args.cpl,
             layout.max_lines_per_bullet,
-        ):
+        )
+        if not rewrites_changed and not gaps_changed:
             break
         if input("\nRe-run with the updated bank? [Y/n] ").strip().lower() == "n":
             break
-    make_resume(args, jd, bank, layout, selection, rewrites)
+    make_resume(args, jd, bank, layout, selection, approved_rewrites)
 
 
 if __name__ == "__main__":
