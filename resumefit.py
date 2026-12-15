@@ -200,18 +200,21 @@ def make_resume(a, jd, bank, layout, sel, approved_rewrites) -> None:
         tool = "LibreOffice"
     else:
         out = a.out or f"output/resume_{slug}.tex"
-        pages, dropped, final = build_fit_tex(
-            profile,
-            bullets,
-            eff,
-            jd_terms,
-            out,
-            gains,
-            max_pages=a.pages,
-            page=a.page,
-            candidates=candidates,
-            max_bullets=layout.max_bullets,
-        )
+        try:
+            pages, dropped, final = build_fit_tex(
+                profile,
+                bullets,
+                eff,
+                jd_terms,
+                out,
+                gains,
+                max_pages=a.pages,
+                page=a.page,
+                candidates=candidates,
+                max_bullets=layout.max_bullets,
+            )
+        except RuntimeError as error:
+            sys.exit(str(error))
         tool = "Tectonic or pdflatex"
 
     print(f"\nWrote {out}")
@@ -372,6 +375,7 @@ def main():
             result,
             args.cpl,
             layout.max_lines_per_bullet,
+            jd,
         )
         if not rewrites_changed and not gaps_changed:
             break

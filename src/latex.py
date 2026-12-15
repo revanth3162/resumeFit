@@ -100,11 +100,17 @@ def _href(url: str, text: str | None = None) -> str:
     return rf"\href{{{esc(target)}}}{{{esc(text or url)}}}"
 
 
-def _contact(profile: Profile) -> str:
-    parts = [esc(item) for item in (profile.location, profile.phone) if item]
-    if profile.email:
-        parts.append(_href("mailto:" + profile.email, profile.email))
-    parts.extend(_href(link) for link in profile.links)
+def _contact(p: Profile) -> str:
+    parts = [esc(x) for x in (p.location, p.phone) if x]
+    if p.email:
+        parts.append(_href("mailto:" + p.email, p.email))
+    for link in p.links:
+        shown = (
+            link.label
+            if p.link_style == "label"
+            else re.sub(r"^[a-z]+://", "", link.url)
+        )
+        parts.append(_href(link.url, shown))
     return " | ".join(parts)
 
 
@@ -284,57 +290,75 @@ def build_fit_tex(
     max_bullets: dict[str, int] | None = None,
 ):
     """Measure the resume, then add priority bullets that still fit."""
+    if _tex_compiler() is None:
+        raise RuntimeError(
+            "Cannot verify the resume page count. Install Tectonic or "
+            "pdflatex; no resume file was written."
+        )
+
     current, dropped = list(bullets), []
 
-    def measure(items: list[Bullet]) -> int | None:
-        build_tex(profile, items, bank, jd_terms, out, page=page)
-        return count_pages_tex(out)
+    with tempfile.TemporaryDirectory() as directory:
+        trial_out = str(Path(directory) / Path(out).name)
 
-    pages = measure(current)
-    if pages is None:
-        return None, dropped, current
-    while pages > max_pages:
-        removable = [
-            bullet
-            for bullet in current
-            if bullet.id in gains and bullet.id not in locked
-        ]
-        if not removable:
-            return pages, dropped, current
-        victim = min(
-            removable,
-            key=lambda bullet: (gains[bullet.id], -len(bullet.text)),
-        )
-        current.remove(victim)
-        dropped.append(victim.id)
+        def measure(items: list[Bullet]) -> int:
+            build_tex(profile, items, bank, jd_terms, trial_out, page=page)
+            pages = count_pages_tex(trial_out)
+            if pages is None:
+                raise RuntimeError(
+                    "Could not verify the resume page count; no resume "
+                    "file was written."
+                )
+            return pages
+
         pages = measure(current)
-        if pages is None:
-            return None, dropped, current
+        while pages > max_pages:
+            removable = [
+                bullet
+                for bullet in current
+                if bullet.id in gains and bullet.id not in locked
+            ]
+            if not removable:
+                raise RuntimeError(
+                    f"Resume content cannot fit within {max_pages} page(s); "
+                    "no resume file was written."
+                )
+            victim = min(
+                removable,
+                key=lambda bullet: (gains[bullet.id], -len(bullet.text)),
+            )
+            current.remove(victim)
+            dropped.append(victim.id)
+            pages = measure(current)
 
-    counts: dict[str, int] = {}
-    for bullet in current:
-        counts[bullet.section] = counts.get(bullet.section, 0) + 1
-    included = {bullet.id for bullet in current}
-    for candidate in candidates or []:
-        if candidate.id in included:
-            continue
-        cap = (max_bullets or {}).get(candidate.section)
-        if cap is not None and counts.get(candidate.section, 0) >= cap:
-            continue
-        trial = [*current, candidate]
-        trial_pages = measure(trial)
-        if trial_pages is None:
-            build_tex(profile, current, bank, jd_terms, out, page=page)
-            return None, dropped, current
-        if trial_pages <= max_pages:
-            current = trial
-            included.add(candidate.id)
-            counts[candidate.section] = counts.get(candidate.section, 0) + 1
-        else:
-            print(
-                f"  skipped [{candidate.id}]: it would exceed the "
-                f"{max_pages}-page limit"
+        counts: dict[str, int] = {}
+        for bullet in current:
+            counts[bullet.section] = counts.get(bullet.section, 0) + 1
+        included = {bullet.id for bullet in current}
+        for candidate in candidates or []:
+            if candidate.id in included:
+                continue
+            cap = (max_bullets or {}).get(candidate.section)
+            if cap is not None and counts.get(candidate.section, 0) >= cap:
+                continue
+            trial = [*current, candidate]
+            trial_pages = measure(trial)
+            if trial_pages <= max_pages:
+                current = trial
+                included.add(candidate.id)
+                counts[candidate.section] = counts.get(candidate.section, 0) + 1
+            else:
+                print(
+                    f"  skipped [{candidate.id}]: it would exceed the "
+                    f"{max_pages}-page limit"
+                )
+
+        pages = measure(current)
+        if pages > max_pages:
+            raise RuntimeError(
+                f"Resume content cannot fit within {max_pages} page(s); "
+                "no resume file was written."
             )
 
-    pages = measure(current)
+    build_tex(profile, current, bank, jd_terms, out, page=page)
     return pages, dropped, current

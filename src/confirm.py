@@ -1,6 +1,7 @@
 import re
 import traceback
 from datetime import date
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -37,14 +38,24 @@ class BatchOut(BaseModel):
 
 
 SYSTEM = (
-    "You edit resume bullets so each one shows skills the candidate confirmed they used in that "
-    "exact work. For each bullet you get its original text and the skills to show, with the "
-    "candidate's own notes. Allowed facts: the original bullet and the notes, nothing else. Work "
-    "every listed skill in using that exact wording. Keep every number from the original. Never "
-    "add another tool, number, team size or outcome. Start with a strong past-tense verb, no "
-    "first person, and stay within the line limit. If the skills cannot be added without "
-    "inventing detail, return that bullet's original text unchanged. Return one item per bullet, "
-    "using its id."
+    "You rewrite resume bullets. For each bullet you get the original text, the skills the "
+    "candidate confirmed they used there, the candidate's own notes, and the target role with "
+    "what it asks for. Write a new bullet from scratch, as if drafting it fresh from the facts. "
+    "Do not keep the original sentence and add to it, and do not tack clauses onto the end. "
+    "Structure: one strong past-tense action verb, then what was built or changed, then how "
+    "(the technologies and approach, drawing on the notes), then the outcome if the facts "
+    "include one. Lead with the part most relevant to the target role. Fold every confirmed "
+    "skill into the sentence where it naturally belongs, using its exact wording. Facts you may "
+    "use: the original bullet and the candidate's notes, nothing else. Never add a tool, number, "
+    "team size, scale or outcome that is not in those facts, and keep every number from the "
+    "original. No first person, no filler such as 'responsible for', 'worked on' or 'helped'. "
+    "One sentence, plus a short clause at most, within the line limit. If the facts are too thin "
+    "to write a better bullet without inventing, return the original text unchanged. "
+    "Example of the change in structure (made-up facts): original 'Worked on services that "
+    "process payment events using Kafka.' with notes 'consumers partitioned by account id; "
+    "failed messages go to a dead-letter queue' becomes 'Engineered Kafka consumers for payment "
+    "events, partitioning by account id and routing failed messages to a dead-letter queue.' "
+    "Return one item per bullet, using its id."
 )
 
 
@@ -135,6 +146,21 @@ def _store(
         )
 
 
+def _too_close(original: str, new: str, limit: float = 0.6) -> bool:
+    a, b = original.lower().split(), new.lower().split()
+    return SequenceMatcher(None, a, b).ratio() >= limit
+
+
+def _role_context(jd) -> str:
+    if jd is None:
+        return ""
+    return (
+        f"Target role: {jd.title}\n"
+        f"Required: {', '.join(jd.required_skills[:12])}\n"
+        f"Preferred: {', '.join(jd.preferred_skills[:8])}\n\n"
+    )
+
+
 def _verify(
     bullet: Bullet,
     new: str,
@@ -160,6 +186,11 @@ def _verify(
     for skill in skills:
         if not has_term(skill, new):
             issues.append(f"does not mention '{skill}'")
+    if _too_close(bullet.text, new):
+        issues.append(
+            "too close to the original wording; write the whole bullet "
+            "fresh instead of adding to it"
+        )
     return issues
 
 
@@ -209,7 +240,8 @@ def _collect_one(
         return "skipped"
     bullet = by_id[bullet_id]
     detail = input(
-        f"  How did you use {m.requirement} there? (your words, Enter to skip): "
+        f"  Tell me about it: what you did with {m.requirement}, how, and "
+        "any result (your words, Enter to skip): "
     ).strip()
     choice = input(
         "  Enter=AI suggests wording later, e=write it yourself, "
@@ -262,25 +294,28 @@ def propose_batch(
     groups: dict[str, list[Pending]],
     cpl: int,
     max_lines: int,
+    jd=None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    def prompt_for(bullet_ids: list[str], notes: dict[str, str]) -> str:
+    def prompt_for(ids: list[str], notes: dict[str, str]) -> str:
         blocks = []
-        for bullet_id in bullet_ids:
+        for bid in ids:
             skills = "\n".join(
                 f"  - {item.skill}: {item.detail or '(no note)'}"
-                for item in groups[bullet_id]
+                for item in groups[bid]
             )
             extra = (
-                f"\n  Previous attempt was rejected: {notes[bullet_id]}"
-                if bullet_id in notes
+                f"\n  Previous attempt was rejected: {notes[bid]}"
+                if bid in notes
                 else ""
             )
             blocks.append(
-                f"[{bullet_id}] {by_id[bullet_id].text}\n"
-                f"  Skills to show:\n{skills}{extra}"
+                f"[{bid}] {by_id[bid].text}\n"
+                f"  Skills to show, with the candidate's notes:\n{skills}{extra}"
             )
         return (
-            f"Line limit: {max_lines} lines of about {cpl} characters.\n\n"
+            _role_context(jd)
+            + f"Line limit: {max_lines} lines of about {cpl} characters "
+            "(aim for 2 to 3 unless the notes carry real detail).\n\n"
             + "\n\n".join(blocks)
         )
 
@@ -288,7 +323,7 @@ def propose_batch(
     failures: dict[str, str] = {}
     notes: dict[str, str] = {}
     todo = list(groups)
-    for _ in range(2):
+    for _ in range(3):
         if not todo:
             break
         output = generate_structured(
@@ -397,6 +432,7 @@ def _finish(
     pending: list[Pending],
     cpl: int,
     max_lines: int,
+    jd=None,
 ) -> bool:
     by_id = {bullet.id: bullet for bullet in bank.bullets}
     confirmed = {
@@ -421,7 +457,7 @@ def _finish(
     )
     try:
         proposals, failures = propose_batch(
-            by_id, groups, cpl, max_lines
+            by_id, groups, cpl, max_lines, jd
         )
     except Exception as error:
         print(
@@ -447,6 +483,7 @@ def review_gaps(
     result: MatchResult,
     cpl: int = 100,
     max_lines: int = 3,
+    jd=None,
 ) -> bool:
     pending = _load_pending(path)
     changed = False
@@ -502,5 +539,5 @@ def review_gaps(
                 save_bank(bank, path)
         print(f"\nReview done. {len(pending)} skill(s) queued for AI wording.")
     if pending:
-        changed |= _finish(bank, path, pending, cpl, max_lines)
+        changed |= _finish(bank, path, pending, cpl, max_lines, jd)
     return changed

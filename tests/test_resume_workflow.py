@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 from src.bank import save_bank
 from src.document import _skill_lines
-from src.latex import build_fit_tex
+from src.latex import _contact, build_fit_tex
 from src.models import Bullet, BulletBank, JobDescription, Variant
-from src.profile import Profile
+from src.profile import Link, Profile
 from src.rewrite import (
     NormalizedContext,
     NormalizedContextBatch,
@@ -37,6 +37,46 @@ def make_bullet(bullet_id: str, text: str) -> Bullet:
 
 
 class ResumeWorkflowTests(unittest.TestCase):
+    def test_profile_coerces_legacy_urls_and_auto_labels_links(self):
+        profile = Profile.model_validate(
+            {
+                "name": "Example",
+                "links": [
+                    "https://www.linkedin.com/in/example",
+                    {"url": "https://people.example.org/me"},
+                    {"url": "https://github.com/example", "label": "Code"},
+                ],
+            }
+        )
+
+        self.assertEqual(
+            profile.links,
+            [
+                Link(
+                    url="https://www.linkedin.com/in/example",
+                    label="LinkedIn",
+                ),
+                Link(url="https://people.example.org/me", label="people.example.org"),
+                Link(url="https://github.com/example", label="Code"),
+            ],
+        )
+
+    def test_contact_renders_link_labels_or_urls_by_profile_style(self):
+        profile = Profile(
+            name="Example",
+            links=["https://www.linkedin.com/in/example"],
+        )
+
+        self.assertEqual(
+            _contact(profile),
+            r"\href{https://www.linkedin.com/in/example}{LinkedIn}",
+        )
+        profile.link_style = "url"
+        self.assertEqual(
+            _contact(profile),
+            r"\href{https://www.linkedin.com/in/example}{www.linkedin.com/in/example}",
+        )
+
     def test_compression_retry_lists_original_terms_and_hard_limit(self):
         boot = make_bullet(
             "b007",
@@ -372,6 +412,10 @@ class ResumeWorkflowTests(unittest.TestCase):
             return 2 if "overflow" in rendered_ids else 1
 
         with (
+            patch(
+                "src.latex._tex_compiler",
+                return_value=("tectonic", "/usr/bin/tectonic"),
+            ),
             patch("src.latex.build_tex", side_effect=fake_build),
             patch("src.latex.count_pages_tex", side_effect=fake_count),
         ):
@@ -391,6 +435,53 @@ class ResumeWorkflowTests(unittest.TestCase):
         self.assertEqual([bullet.id for bullet in final], ["base", "fit"])
         self.assertIn(("base", "overflow"), attempts)
         self.assertIn(("base", "fit"), attempts)
+
+    def test_tex_fit_requires_compiler_before_writing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "resume.tex"
+            with (
+                patch("src.latex._tex_compiler", return_value=None),
+                patch("src.latex.build_tex") as build,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Install Tectonic or pdflatex"
+                ):
+                    build_fit_tex(
+                        None,
+                        [],
+                        BulletBank(bullets=[]),
+                        [],
+                        str(output),
+                        {},
+                    )
+
+            self.assertFalse(output.exists())
+            build.assert_not_called()
+
+    def test_tex_fit_does_not_write_when_page_measurement_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "resume.tex"
+            with (
+                patch(
+                    "src.latex._tex_compiler",
+                    return_value=("tectonic", "/usr/bin/tectonic"),
+                ),
+                patch("src.latex.build_tex"),
+                patch("src.latex.count_pages_tex", return_value=None),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Could not verify the resume page count"
+                ):
+                    build_fit_tex(
+                        None,
+                        [],
+                        BulletBank(bullets=[]),
+                        [],
+                        str(output),
+                        {},
+                    )
+
+            self.assertFalse(output.exists())
 
     def test_rewrite_compresses_added_context_into_three_lines(self):
         text = "Built a reliable payment workflow"

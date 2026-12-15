@@ -268,7 +268,12 @@ def build_docx(
     name_run.font.size = Pt(size + 8)
     contact = " | ".join(
         item
-        for item in [profile.location, profile.phone, profile.email, *profile.links]
+        for item in [
+            profile.location,
+            profile.phone,
+            profile.email,
+            *(link.url for link in profile.links),
+        ]
         if item
     )
     contact_paragraph = doc.add_paragraph(contact)
